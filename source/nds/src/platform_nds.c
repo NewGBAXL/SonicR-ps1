@@ -22,6 +22,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef __BLOCKSDS__
+#define iprintf printf /* BlocksDS's picolibc has no iprintf: its printf is the lightweight one */
+#endif
+
 #include "platform.h"
 #include "pad_bits.h"
 #include "sonicr_types.h"
