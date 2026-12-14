@@ -1,5 +1,21 @@
 # Compilar el port de Nintendo DS
 
+## Cadena de herramientas recomendada: BlocksDS (2026-12-13)
+
+Con devkitPro + libnds 2.x el programa compilaba y enlazaba, pero se caía al arrancar (salto a la memoria ITCM sin
+cargar, dentro de `consoleDemoInit`). La plantilla del propietario (`flyingtomato26671/DS-Temp`) usa **BlocksDS** y sí
+produce ROMs que arrancan, así que el `Makefile` ahora **prefiere BlocksDS** y deja devkitPro como alternativa.
+
+```bash
+export BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core    # o /opt/blocksds/core; el que use tu DS-Temp
+make -C source/nds clean && make -C source/nds             # -> source/nds/build/sonicr.nds
+```
+
+`make` elige solo: si existe `$BLOCKSDS/sys/crts/ds_arm9.specs` usa `Makefile.blocksds`; si no, `Makefile.devkitpro`
+(se puede forzar con `NDS_TOOLCHAIN=devkitpro`). La lista de archivos y las definiciones del juego están en
+`Makefile.common`. Para probar solo un tramo del arranque: `make EXTRA_CFLAGS=-DNDS_HALT_AFTER=N` (ver
+`platform_nds.c`). Las secciones siguientes describen el camino de devkitPro.
+
 Estado: la fase N0 **nunca se ha compilado con un devkitARM real**; es esperable que la primera compilación pida
 arreglos pequeños. Si falla, copia el error completo (compilador o linker) y se corrige.
 

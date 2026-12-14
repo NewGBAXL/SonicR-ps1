@@ -6,7 +6,7 @@ portable C. Nothing draws or plays yet.
 
 | File | Role |
 |---|---|
-| `Makefile` | devkitARM + libnds 2.x (calico) or the old layout, ARM9 only |
+| `Makefile`, `Makefile.common`, `Makefile.blocksds`, `Makefile.devkitpro` | BlocksDS (preferred) or devkitARM + libnds 2.x, ARM9 only |
 | `src/platform_nds.c` | `platform.h` + the console hooks (`sr_console.h`) on libnds: clock, pad, course arena, stop screen, `main()` |
 | `src/render_stub_nds.c` | draw-side stand-ins (R_* state, front end, HUD quads), replaced by the GX backend in N1a |
 | `src/sound_stub_nds.c` | silent audio and card, replaced in N4 |
