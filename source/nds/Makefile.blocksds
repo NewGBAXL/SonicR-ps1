@@ -31,7 +31,7 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$
           -I$(BLOCKSDS)/libs/libnds/include $(WARN_OFF) $(EXTRA_CFLAGS)
 
 LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map \
-           -Wl,--start-group -lnds9 -Wl,--end-group -lc -specs=$(SPECS)
+           -Wl,--start-group -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
 .PHONY: all clean
 all: $(OUTPUT).nds
