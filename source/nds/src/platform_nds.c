@@ -77,6 +77,9 @@ void platform_sleep_ms(int ms)
  * (source/sdl/twin/platform_twin.c). Nothing to yield to: no fiber. */
 void platform_frame(uint32_t frameStartMs)
 {
+    /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
+    static unsigned s_frames;
+    if ((++s_frames & 15u) == 0) iprintf("\x1b[22;0Hframe %u  t=%u ms   ", s_frames, (unsigned)platform_get_time_ms());
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
         platform_pump_events();
@@ -142,6 +145,7 @@ int platform_poll_gamepads(unsigned short *joySlotState, int maxSlots)
 int platform_init(int width, int height, int fullscreen, const char *title)
 {
     (void)width; (void)height; (void)fullscreen; (void)title;
+    iprintf("platform_init: data dir ok\n"); /* reached only after chdir(fat:/sonicr) and the SONICR.BIT probe */
     return 0; /* the hardware is set up in main() */
 }
 
@@ -173,6 +177,7 @@ static uint8_t s_courseArena[NDS_COURSE_ARENA_BYTES] __attribute__((aligned(32))
 uint8_t *sr_consoleCourseArena(uint32_t *bytes)
 {
     if (bytes) *bytes = NDS_COURSE_ARENA_BYTES;
+    iprintf("course arena requested\n");
     return s_courseArena;
 }
 
