@@ -20,6 +20,7 @@
 #include <fat.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __BLOCKSDS__
@@ -145,7 +146,7 @@ int platform_init(int width, int height, int fullscreen, const char *title)
 }
 
 void platform_shutdown(void) {}
-const char *platform_base_path(void) { return "."; }
+const char *platform_base_path(void) { return DATA_DIR; } /* the card folder with the user's Sonic R data (fat:/sonicr) */
 int platform_audio_init(void) { return 0; }
 void platform_audio_shutdown(void) {}
 void platform_gl_swap(void) {}
@@ -232,11 +233,20 @@ static void stagePause(void)
 #define STAGE_HALT(n) do { } while (0)
 #endif
 
+/* The game ends with exit() / a return: keep the screen (its messages) instead of letting the console shut down. */
+static void holdAtExit(void)
+{
+    iprintf("\n[exit] the game ended; holding the screen.\n");
+    for (;;) swiWaitForVBlank();
+}
+
 static int gameEntry(int argc, char **argv)
 {
     (void)argc; (void)argv;
     iprintf("stage 4: game on its own stack\n"); stagePause(); STAGE_HALT(4);
-    return sr_game_main(0, NULL);
+    int r = sr_game_main(0, NULL);
+    iprintf("\nsr_game_main returned %d\n", r);
+    return r;
 }
 
 int main(void)
@@ -255,6 +265,10 @@ int main(void)
     STAGE_HALT(9);
     consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
     STAGE_HALT(10);
+#ifdef __BLOCKSDS__
+    consoleDebugInit(DebugDevice_CONSOLE); /* the game's stderr messages go to this screen */
+#endif
+    atexit(holdAtExit);
     iprintf("Sonic R DS (N0b)\nstage 1: video up\n"); stagePause(); STAGE_HALT(1);
 
     tick_timer_start();
