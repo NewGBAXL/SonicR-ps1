@@ -31,6 +31,7 @@
 #include "pad_bits.h"
 #include "sonicr_types.h"
 #include "sonicr_globals.h"
+extern int g_raceElapsedSec; /* globals_extra.c: seconds since the race timer base */
 #include "game/sr_console.h"
 
 /* ---------------------------------------------------------------------
@@ -80,7 +81,16 @@ static unsigned s_frames; /* game frames run (counted by platform_frame; the deb
 void platform_frame(uint32_t frameStartMs)
 {
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
-    if ((++s_frames & 15u) == 0) iprintf("\x1b[s\x1b[23;0Hframe %u t=%u   \x1b[u", s_frames, (unsigned)platform_get_time_ms()); /* 32 columns: save/restore the cursor so the log keeps its place */
+    if ((++s_frames & 15u) == 0) {
+        /* rows 21-23, 32 columns: save/restore the cursor so the log keeps its place. Row 21 is the game's own state:
+         * the course, Sonic's world position, laps done and placing; it stays at 0 until a race has started. */
+        const Player *p = g_playerBase;
+        iprintf("\x1b[s\x1b[21;0Htrk %d x%d z%d     "
+                "\x1b[22;0Hlap %d pos %d t%ds      "
+                "\x1b[23;0Hframe %u        \x1b[u",
+                g_trackId, p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0,
+                p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0, g_raceElapsedSec, s_frames);
+    }
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
         platform_pump_events();
