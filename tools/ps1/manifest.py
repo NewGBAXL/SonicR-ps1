@@ -88,6 +88,10 @@ def check(root, manifest):
     want = read(manifest)
     have = {rel.upper(): full for _, rel, full in walk(root)}
     missing = [want[k][0] for k in want if k not in have]
+    if os.environ.get("SR_DATA_NO_MUSIC") == "1":  # a copy without the CD soundtrack (the converter does not read it)
+        music = [m for m in missing if m.lower().endswith(".son") and m.upper().rsplit("/", 1)[0] in MUSIC_DIRS]
+        missing = [m for m in missing if m not in music]
+        print(f"check: {len(music)} music tracks not required (SR_DATA_NO_MUSIC=1)")
     extra = [k for k in have if k not in want]
     different = []
     for k, (rel, size, digest) in want.items():
