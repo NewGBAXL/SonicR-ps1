@@ -17,11 +17,6 @@ set -e
 PACKS=$1; DATA=$2; DEST=$3/sonicr; NODATA=$4
 [ -d "$PACKS" ] || { echo "no pack folder: $PACKS" >&2; exit 1; }
 mkdir -p "$DEST/SKY" "$DEST/CHR"
-if [ "$NODATA" != "--no-data" ]; then
-    [ -d "$DATA" ] || { echo "no game data folder: $DATA" >&2; exit 1; }
-    echo "copying the game data (read only on the source) ..."
-    cp -r "$DATA"/. "$DEST"/
-fi
 n=0
 cp_all() { # dir pattern...
     local dir=$1; shift
@@ -32,9 +27,31 @@ cp_all() { # dir pattern...
         done
     done
 }
+# the packs first: they are what the game needs even if the copy of the original data below stops
 cp_all "" 'CRS?.PAK' 'TEX??.PAK'
 cp_all SKY 'SKY???.PAK'
 cp_all CHR 'CHM?.PAK' 'CHR?.PAK' 'SHR.PAK' 'ICN?.PAK'
 echo "staged $n packs into $DEST"
 [ -f "$DEST/CRS1.PAK" ] || echo "warning: no CRS1.PAK staged" >&2
 [ -f "$DEST/CHR/SHR.PAK" ] || echo "warning: no CHR/SHR.PAK (run: srconv.py chars)" >&2
+
+if [ "$NODATA" != "--no-data" ]; then
+    [ -d "$DATA" ] || { echo "no game data folder: $DATA" >&2; exit 1; }
+    echo "copying the game data (read only on the source; the installer, DirectX, docs and music are left out) ..."
+    # same exclusions as tools/ps1/manifest.py (top level, any case); the music (MUSIC/, SOUND/MUSIC) is not used here
+    for e in "$DATA"/* "$DATA"/.[!.]*; do
+        [ -e "$e" ] || continue
+        name=$(basename "$e"); up=${name^^}
+        case "$up" in
+            SETUP|DIRECTX|DOCS|INSTALL.EXE|SETUP.EXE|VBRUN300.DLL|MUSIC|THUMBS.DB|.DS_STORE) continue ;;
+        esac
+        if [ -d "$e" ]; then
+            mkdir -p "$DEST/$name"
+            cp -r "$e"/. "$DEST/$name"/ || echo "warning: copy of $name stopped" >&2
+        else
+            cp "$e" "$DEST/$name" || echo "warning: copy of $name failed" >&2
+        fi
+    done
+    rm -rf "$DEST/SOUND/MUSIC" 2>/dev/null || true
+fi
+echo "done: $DEST"
