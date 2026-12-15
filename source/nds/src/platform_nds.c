@@ -73,12 +73,13 @@ void platform_sleep_ms(int ms)
     while ((int32_t)(platform_get_time_ms() - start) < ms) swiWaitForVBlank(); /* one vertical blank = 16.7 ms */
 }
 
+static unsigned s_frames; /* game frames run (counted by platform_frame; the debug boot script is keyed on it) */
+
 /* The game's frame: it ends at frameStartMs + 33 ms (the 30 Hz step), as on the console and the host twin
  * (source/sdl/twin/platform_twin.c). Nothing to yield to: no fiber. */
 void platform_frame(uint32_t frameStartMs)
 {
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
-    static unsigned s_frames;
     if ((++s_frames & 15u) == 0) iprintf("\x1b[22;0Hframe %u  t=%u ms   ", s_frames, (unsigned)platform_get_time_ms());
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
@@ -91,6 +92,23 @@ void platform_frame(uint32_t frameStartMs)
  * Input: pad 1 as the game's PAD_* bits, through the player's key map (the console's fill_keys, platform_ps1.c).
  * --------------------------------------------------------------------- */
 unsigned char s_keystate[256];
+
+/* N1b debug boot (plan D10): the menu presses that take the game from the title to a Grand Prix race on Resort Island
+ * with Sonic, the PlayStation test logs' script (tests/ps1/inputs/basic_idle.txt: Start at frame 400, Jump at 500, 580
+ * and 720; the race loop begins near frame 752). Real pad input is added on top, so the player takes over from the
+ * countdown. Build with -DNDS_NO_AUTOSTART for the normal menus. */
+#ifndef NDS_NO_AUTOSTART
+static unsigned short autoStartBits(void)
+{
+    static const struct { unsigned short first, count, bits; } script[] = {
+        {400, 4, PAD_START}, {500, 4, PAD_JUMP}, {580, 4, PAD_JUMP}, {720, 4, PAD_JUMP}};
+    for (unsigned i = 0; i < sizeof(script) / sizeof(script[0]); i++)
+        if (s_frames >= script[i].first && s_frames < (unsigned)script[i].first + script[i].count) return script[i].bits;
+    return 0;
+}
+#else
+static unsigned short autoStartBits(void) { return 0; }
+#endif
 
 static unsigned short pad_bits(void)
 {
@@ -107,7 +125,7 @@ static unsigned short pad_bits(void)
     if (k & KEY_R)      b |= PAD_DRIFTR;
     if (k & KEY_X)      b |= PAD_CAMERA;
     if (k & KEY_START)  b |= PAD_START;
-    return b;
+    return b | autoStartBits();
 }
 
 static void fill_keys(void)
