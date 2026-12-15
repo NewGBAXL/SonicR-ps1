@@ -80,7 +80,7 @@ static unsigned s_frames; /* game frames run (counted by platform_frame; the deb
 void platform_frame(uint32_t frameStartMs)
 {
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
-    if ((++s_frames & 15u) == 0) iprintf("\x1b[22;0Hframe %u  t=%u ms   ", s_frames, (unsigned)platform_get_time_ms());
+    if ((++s_frames & 15u) == 0) iprintf("\x1b[s\x1b[23;0Hframe %u t=%u   \x1b[u", s_frames, (unsigned)platform_get_time_ms()); /* 32 columns: save/restore the cursor so the log keeps its place */
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
         platform_pump_events();
@@ -200,10 +200,30 @@ uint8_t *sr_consoleCourseArena(uint32_t *bytes)
 }
 
 /* The stop screen: the message on the bottom screen, then a halt. (The console's is a red screen.) */
+/* The sub screen's text console is 32 columns by 24 rows: break a long message at spaces and slashes. */
+static void printWrapped(const char *s)
+{
+    char line[33];
+    while (*s) {
+        int n = 0, brk = -1;
+        while (s[n] && n < 32) {
+            if (s[n] == ' ' || s[n] == '/' || s[n] == ':') brk = n;
+            n++;
+        }
+        if (s[n] && brk > 0) n = brk + 1; /* a break point inside the line: cut after it */
+        memcpy(line, s, (size_t)n);
+        line[n] = 0;
+        iprintf("%s\n", line);
+        s += n;
+        while (*s == ' ') s++;
+    }
+}
+
 void sr_consoleStop(const char *message)
 {
     consoleDemoInit();
-    iprintf("\x1b[31;1mSonic R stopped\x1b[39;0m\n\n%s\n", message ? message : "?");
+    iprintf("\x1b[31;1mSonic R stopped\x1b[39;0m\n\n");
+    printWrapped(message ? message : "?");
     for (;;) swiWaitForVBlank();
 }
 
@@ -259,7 +279,7 @@ static void stagePause(void)
 /* The game ends with exit() / a return: keep the screen (its messages) instead of letting the console shut down. */
 static void holdAtExit(void)
 {
-    iprintf("\n[exit] the game ended; holding the screen.\n");
+    iprintf("\n[exit] game ended;\nholding the screen.\n");
     for (;;) swiWaitForVBlank();
 }
 
