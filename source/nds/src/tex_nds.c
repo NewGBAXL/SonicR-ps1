@@ -172,6 +172,8 @@ int ndsTexBind(const uint8_t *pack)
     const struct SrSkyStats *sk = sr_courseSky();
     if (sk && sk->valid)
         makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
+    /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
+    makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
     /* the racers' two shared pages (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
      * CLUT (0, 510)), uploaded with the shared set */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
@@ -188,9 +190,7 @@ int ndsTexBind(const uint8_t *pack)
         if (gl && gs >= sizeof(*gl))
             for (unsigned k = 0; k < 16; k++) makeSlot(gl->tpage, gl->clut + k, &s_lodTex[k]);
     }
-    /* the objects' shared pages (render/objects.cpp): MISC00 8-bit at (576, 256), CLUT (0, 508); MISC01 4-bit at
-     * (704, 256), a 16-colour CLUT per 64 x 64 cell at (16 cell, 507) */
-    makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
+    /* MISC01, 4-bit at (704, 256), a 16-colour CLUT per 64 x 64 cell at (16 cell, 507): the last, the least needed */
     for (unsigned k = 0; k < 16; k++) makeSlot((704 / 64) | (1 << 4), (507u << 6) + k, &s_miscTex[1 + k]);
     s_nslot = n;
     g_ndsGx.texKb = (int)(s_texTop >> 10);
