@@ -16,7 +16,7 @@ set -e
 [ $# -ge 3 ] || { sed -n '2,15p' "$0"; exit 64; }
 PACKS=$1; DATA=$2; DEST=$3/sonicr; NODATA=$4
 [ -d "$PACKS" ] || { echo "no pack folder: $PACKS" >&2; exit 1; }
-mkdir -p "$DEST/SKY" "$DEST/CHR"
+mkdir -p "$DEST/SKY" "$DEST/CHR" "$DEST/MUSIC"
 n=0
 cp_all() { # dir pattern...
     local dir=$1; shift
