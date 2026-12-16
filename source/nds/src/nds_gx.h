@@ -24,6 +24,8 @@ typedef struct {
     int pals;         /* palettes in VRAM */
     int texFail;      /* pages that did not fit */
     int texKb;        /* texture VRAM used, KiB */
+    int racers;       /* racers drawn */
+    int racerFaces;   /* faces of theirs sent */
 } NdsGxStats;
 extern NdsGxStats g_ndsGx;
 
@@ -35,5 +37,6 @@ void ndsWorldDraw(void);     /* one race frame, from the game's camera; ends wit
 void ndsVramStore(const void *data, int x, int y, int w, int h);   /* the PS1 VRAM upload, kept in a shadow */
 int ndsTexBind(const uint8_t *pack);                               /* convert the pages / palettes the course's TREF uses */
 const NdsTexSlot *ndsTexSlots(unsigned *count);
+const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers' shared pages 0 / 1 */
 
 #endif

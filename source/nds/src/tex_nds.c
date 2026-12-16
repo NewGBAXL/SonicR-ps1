@@ -118,6 +118,22 @@ static int allocPalette(unsigned clut, unsigned depth)
     return (int)top;
 }
 
+static NdsTexSlot s_racerTex[2];
+
+/* one texture reference as the DS's two words (tex = 0 when the page or palette did not fit) */
+static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
+{
+    unsigned depth = (tpage >> 7) & 3;
+    out->tex = 0;
+    out->pal = 0;
+    int page = allocPage(tpage);
+    int pal = depth <= 1 ? allocPalette(clut, depth) : -1;
+    if (page < 0 || pal < 0) return;
+    /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4, colour 0 transparent */
+    out->tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
+    out->pal = (uint16_t)(pal >> 4);
+}
+
 int ndsTexBind(const uint8_t *pack)
 {
     uint32_t size = 0;
@@ -139,18 +155,11 @@ int ndsTexBind(const uint8_t *pack)
     vramSetBankD(VRAM_D_LCD);
     vramSetBankE(VRAM_E_LCD);
 
-    for (unsigned i = 0; i < n; i++) {
-        const struct SrTexRef *t = &tref[i];
-        unsigned depth = (t->tpage >> 7) & 3;
-        s_slot[i].tex = 0;
-        s_slot[i].pal = 0;
-        int page = allocPage(t->tpage);
-        int pal = depth <= 1 ? allocPalette(t->clut, depth) : -1;
-        if (page < 0 || pal < 0) continue;
-        /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4, colour 0 transparent */
-        s_slot[i].tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
-        s_slot[i].pal = (uint16_t)(pal >> 4);
-    }
+    for (unsigned i = 0; i < n; i++) makeSlot(tref[i].tpage, tref[i].clut, &s_slot[i]);
+    /* the racers' two shared pages (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
+     * CLUT (0, 510)), uploaded with the shared set */
+    makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
+    makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     s_nslot = n;
     g_ndsGx.texKb = (int)(s_texTop >> 10);
 
@@ -167,3 +176,5 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
     if (count) *count = s_nslot;
     return s_slot;
 }
+
+const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }

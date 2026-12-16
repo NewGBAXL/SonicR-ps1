@@ -33,3 +33,7 @@ long sr_sndWavLen(const char *path) { (void)path; return 0; }
 /* ---- memory card (the console's save layer, source/ps1/save/) ---- */
 int sr_cardCloseOK(void) { return 1; }
 void sr_cardDropCaches(void) {}
+
+/* racers.c holds the music while it reads a pack; there is no CD audio here */
+int sr_cdaHoldPush(void) { return 0; }
+void sr_cdaHoldPop(int held) { (void)held; }

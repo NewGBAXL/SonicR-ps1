@@ -28,6 +28,7 @@
 #endif
 #include "gen/srpack.h"
 #include "nds_gx.h"
+#include "game/racers.h"
 
 extern int g_camIntX, g_camIntY, g_camIntZ;
 extern int g_viewMtx[16];
@@ -141,6 +142,74 @@ static inline void vtx(const struct SrVertex *v, uint32_t colour, int u, int t)
     GFX_VERTEX16 = (uint16_t)v->z;
 }
 
+/* one limb's matrix: the racer module's GTE rotation (rows x, -y, z, quarter units: GTE value = 4 x world) and
+ * translation as a GX 4x3 matrix whose output is in world units, for int16 model vertices read as value / 4096 */
+static void loadLimb(const struct SrRacerLimb *L)
+{
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_LOAD4x3 = (int32_t)L->r[0] << 10;
+    MATRIX_LOAD4x3 = -((int32_t)L->r[3] << 10);
+    MATRIX_LOAD4x3 = (int32_t)L->r[6] << 10;
+    MATRIX_LOAD4x3 = (int32_t)L->r[1] << 10;
+    MATRIX_LOAD4x3 = -((int32_t)L->r[4] << 10);
+    MATRIX_LOAD4x3 = (int32_t)L->r[7] << 10;
+    MATRIX_LOAD4x3 = (int32_t)L->r[2] << 10;
+    MATRIX_LOAD4x3 = -((int32_t)L->r[5] << 10);
+    MATRIX_LOAD4x3 = (int32_t)L->r[8] << 10;
+    MATRIX_LOAD4x3 = L->t[0] * 1024;
+    MATRIX_LOAD4x3 = -L->t[1] * 1024;
+    MATRIX_LOAD4x3 = L->t[2] * 1024;
+}
+
+static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, unsigned uv)
+{
+    GFX_COLOR = colour;
+    GFX_TEX_COORD = ((uv & 0xFF) << 4) | (((uv >> 8) & 0xFF) << 4) << 16;
+    GFX_VERTEX16 = ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x;
+    GFX_VERTEX16 = (uint16_t)v->z;
+}
+
+static struct SrRacerDraw s_racers[SR_RACERS];
+
+/* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
+static void drawRacers(int32_t far, int *verts)
+{
+    sr_racersLoad(); /* reads the race's racer packs when the set changed (once per race) */
+    int n = sr_racersFrame(s_racers, far);
+    g_ndsGx.racers = n;
+    int faces = 0;
+    uint32_t lastTex = 0xFFFFFFFFu, lastPal = 0xFFFFFFFFu;
+    for (int r = 0; r < n; r++) {
+        const struct SrRacerDraw *rd = &s_racers[r];
+        const struct SrRacerModel *m = rd->model;
+        for (unsigned l = 0; l < rd->nlimbs; l++) {
+            const struct SrCharLimb *L = &m->limbs[l];
+            if ((rd->lodCut && L->fcount < rd->lodCut) || !L->vcount) continue;
+            loadLimb(&rd->limb[l]);
+            for (int quad = 0; quad < 2; quad++) {
+                GFX_BEGIN = quad ? 1 : 0; /* quads, then triangles */
+                const struct SrCharFace *f = &m->faces[L->ffirst];
+                for (unsigned k = 0; k < L->fcount; k++, f++) {
+                    if (((f->flags & 1) != 0) != (quad != 0)) continue;
+                    if (*verts + 4 > VERTEX_BUDGET) break;
+                    const NdsTexSlot *ts = ndsRacerTex(f->page);
+                    if (!ts->tex) continue;
+                    if (ts->tex != lastTex) { GFX_TEX_FORMAT = ts->tex; lastTex = ts->tex; }
+                    if (ts->pal != lastPal) { GFX_PAL_FORMAT = ts->pal; lastPal = ts->pal; }
+                    cvtx(&m->verts[f->v0], gxColour(rd->light[f->v0]), f->u0 | (unsigned)f->t0 << 8);
+                    cvtx(&m->verts[f->v1], gxColour(rd->light[f->v1]), f->u1 | (unsigned)f->t1 << 8);
+                    cvtx(&m->verts[f->v2], gxColour(rd->light[f->v2]), f->u2 | (unsigned)f->t2 << 8);
+                    if (quad) cvtx(&m->verts[f->v3], gxColour(rd->light[f->v3]), f->u3 | (unsigned)f->t3 << 8);
+                    *verts += quad ? 4 : 3;
+                    faces++;
+                }
+                GFX_END = 0;
+            }
+        }
+    }
+    g_ndsGx.racerFaces = faces;
+}
+
 typedef struct {
     int32_t z;
     uint16_t idx;
@@ -193,15 +262,20 @@ void ndsWorldDraw(void)
         }
     }
 
-    loadProjection(far);
+    /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped (a polygon
+     * rendered across the far plane without clipping warped over the whole screen on hardware-like emulation) */
+    loadProjection(far + far / 2);
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
+    int verts = 0;
+    drawRacers(far, &verts);
     loadView(m, cx, cy, cz);
 
-    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1) | (1u << 12) /* draw faces that cross the far plane */;
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1);
     GFX_BEGIN = 1; /* quads */
 
     unsigned slotCount = 0;
     const NdsTexSlot *slot = ndsTexSlots(&slotCount);
-    int verts = 0, faces = 0, skipped = 0;
+    int faces = 0, skipped = 0;
     uint32_t lastTex = 0xFFFFFFFFu, lastPal = 0xFFFFFFFFu;
 
     for (unsigned c = 0; c < nc; c++) {

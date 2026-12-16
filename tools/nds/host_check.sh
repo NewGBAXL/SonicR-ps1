@@ -22,7 +22,7 @@ mkdir -p "$WORK/obj"
   for f in $(make -s -C "$SDL" PS1SIM=1 NODRAW=1 twin-files) \
            $(make -s -C "$SDL" PS1SIM=1 NODRAW=1 twin-nulls | tr ' ' '\n' | grep -v null_oracle) \
            oracle/sdl_fake.c src/hud_full.c; do echo "$SDL|$f"; done
-  for f in sr_imath.c pack_core.c game/sr_course.c; do echo "$PS1|$f"; done
+  for f in sr_imath.c pack_core.c game/sr_course.c game/racers.c; do echo "$PS1|$f"; done
   for f in $(cd "$NDS" && find src -name '*.c' | sort); do echo "$NDS|$f"; done
 } | sort -u > "$WORK/list.txt"
 

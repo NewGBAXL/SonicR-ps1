@@ -86,9 +86,10 @@ void platform_frame(uint32_t frameStartMs)
         /* rows 21-23, 32 columns: save/restore the cursor so the log keeps its place. Row 21 is the game's own state:
          * the course, Sonic's world position, laps done and placing; it stays at 0 until a race has started. */
         const Player *p = g_playerBase;
-        iprintf("\x1b[s\x1b[19;0Hgx part%d face%d skip%d   "
+        iprintf("\x1b[s\x1b[18;0Hracers %d faces %d      "
+                "\x1b[19;0Hgx part%d face%d skip%d   "
                 "\x1b[20;0Hram pol%d vtx%d tex%dK   ",
-                g_ndsGx.parts, g_ndsGx.faces, g_ndsGx.skipped, g_ndsGx.polyRam, g_ndsGx.vtxRam, g_ndsGx.texKb);
+                g_ndsGx.racers, g_ndsGx.racerFaces, g_ndsGx.parts, g_ndsGx.faces, g_ndsGx.skipped, g_ndsGx.polyRam, g_ndsGx.vtxRam, g_ndsGx.texKb);
         iprintf("\x1b[21;0Htrk %d x%d z%d     "
                 "\x1b[22;0Hlap %d pos %d t%ds      "
                 "\x1b[23;0Hframe %u pg%d pal%d     \x1b[u",

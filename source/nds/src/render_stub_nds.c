@@ -19,7 +19,6 @@
 /* ---- state shared with the front end / racers (console globals) ---- */
 int g_srFrameskip;
 int g_srUiLang;
-int g_srPodiumRoster;
 
 /* ---- r_state.h ---- */
 void R_PushState(void) {}
@@ -81,3 +80,4 @@ void *sr_frontScratch(unsigned int bytes)
     static uint8_t s_scratch[64 * 1024] __attribute__((aligned(32)));
     return bytes <= sizeof(s_scratch) ? s_scratch : (void *)0;
 }
+void sr_frontRacersMoving(void) {}
