@@ -129,8 +129,14 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     int page = allocPage(tpage);
     int pal = depth <= 1 ? allocPalette(clut, depth) : -1;
     if (page < 0 || pal < 0) return;
-    /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4, colour 0 transparent */
-    out->tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
+    /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4. The DS can make index 0 transparent
+     * (bit 29); the PlayStation's rule is that a CLUT entry of exactly 0x0000 is transparent. An opaque texture's index
+     * 0 is a colour like the others, so the flag is set only for a palette whose entry 0 is 0x0000 (a flag on every
+     * texture punched holes wherever such a texture used index 0) */
+    int room = 0;
+    const uint16_t *e0 = shadowAt((int)(clut & 63) * 16, (int)(clut >> 6), &room);
+    const unsigned keyed = (e0 && room > 0 && e0[0] == 0) ? 1u : 0u;
+    out->tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29);
     out->pal = (uint16_t)(pal >> 4);
 }
 
