@@ -277,6 +277,65 @@ static void drawRacers(int32_t far, int *verts)
     g_ndsGx.racerFaces = faces;
 }
 
+/* ---- distance fade (the PlayStation port's D8: vertex colours towards the horizon tone over 0.7 .. 0.9 of the far
+ * distance, faces wholly past 0.9 dropped). The tone is the panorama's mean colour; like the PlayStation's, it tints
+ * and darkens the far track through the texture modulation, it does not turn it into the sky colour. ---- */
+static int32_t s_fog0, s_fog1, s_fogK; /* world units; K = 4096 * 256 / (fog1 - fog0) */
+static int s_fogOn;
+static int s_tone[3];                  /* the tone as 5-bit GPU colour channels */
+
+static void fogSetup(int32_t far)
+{
+    const struct SrSkyStats *sk = sr_courseSky();
+    s_fogOn = 0;
+    if (!sk || !sk->valid) return;
+    uint32_t sum[3] = {0, 0, 0};
+    for (unsigned i = 0; i < 256; i++) {
+        const uint32_t c = sk->clut[i], h = sk->hist[i];
+        sum[0] += (c & 31) * h;
+        sum[1] += ((c >> 5) & 31) * h;
+        sum[2] += ((c >> 10) & 31) * h;
+    }
+    for (int k = 0; k < 3; k++) s_tone[k] = (int)(sum[k] >> 14); /* 16384 samples */
+    s_fog0 = far * 7 / 10;
+    s_fog1 = far * 9 / 10;
+    if (s_fog1 <= s_fog0) return;
+    s_fogK = (int32_t)(((int64_t)4096 << 8) / (s_fog1 - s_fog0));
+    s_fogOn = 1;
+}
+
+/* a 15-bit GPU colour faded towards the tone at depth z (world units) */
+static inline uint32_t fade15(uint32_t c, int32_t z)
+{
+    if (z <= s_fog0) return c;
+    int32_t t = ((z - s_fog0) * s_fogK) >> 8;
+    if (t > 4096) t = 4096;
+    uint32_t out = 0;
+    for (int k = 0; k < 3; k++) {
+        const int ch = (int)(c >> (5 * k)) & 31;
+        int v = ch + (((s_tone[k] - ch) * t) >> 12);
+        v = v < 0 ? 0 : v > 31 ? 31 : v;
+        out |= (uint32_t)v << (5 * k);
+    }
+    return out;
+}
+
+/* depth of a model vertex: z = (a x + b y + c z) >> 12 + tz, from the rows that give cz */
+typedef struct { int32_t a, b, c, tz; } ZRow;
+
+static inline ZRow zRow(const int32_t rm[9], const int32_t rv[9], int32_t dx, int32_t dy, int32_t dz)
+{
+    ZRow r;
+    r.a = rm[6]; r.b = rm[7]; r.c = rm[8];
+    r.tz = (int32_t)(((int64_t)rv[6] * dx + (int64_t)rv[7] * dy + (int64_t)rv[8] * dz) >> 12);
+    return r;
+}
+
+static inline int32_t zOf(const ZRow *r, int x, int y, int z)
+{
+    return ((r->a * x + r->b * y + r->c * z) >> 12) + r->tz;
+}
+
 static uint32_t s_lastTex, s_lastPal;
 
 static inline void bindTex(const NdsTexSlot *t)
@@ -349,10 +408,13 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     if (r1 > 31) r1 = 31;
     if (c0 > c1 || r0 > r1) return;
     const int32_t lodW = s_glod ? far * LOD_PCT / 100 : 0x7fffffff;
+    const int fogOn = s_fogOn;
+    const uint32_t base15 = g->rgb & 0x7FFF;
     const NdsTexSlot *gslot = ndsGroundSlots(), *lslot = ndsLodSlots();
     int32_t rv[9];
     for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
 
+    const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
     loadProjection(far + far / 2, 1);
     loadMat(rv, rv, -cx, -cy, -cz);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(4);
@@ -373,10 +435,11 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                 if (ts->tex) {
                     bindTex(ts);
                     const int u0 = 8 * bc, u1 = u0 + 7 + 1, v0 = 8 * br, v1 = v0 + 7 + 1;
-                    gxGround(xa, za, colour, u0, v0);
-                    gxGround(xb, za, colour, u1, v0);
-                    gxGround(xb, zb, colour, u1, v1);
-                    gxGround(xa, zb, colour, u0, v1);
+                    const uint32_t lc = fogOn ? gxColour(fade15(base15, vz)) : colour;
+                    gxGround(xa, za, lc, u0, v0);
+                    gxGround(xb, za, lc, u1, v0);
+                    gxGround(xb, zb, lc, u1, v1);
+                    gxGround(xa, zb, lc, u0, v1);
                     *verts += 4;
                     (*faces)++;
                     continue;
@@ -389,13 +452,19 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                     if (tile >= 120 || !s_gvis[tile] || !gslot[tile].tex) continue;
                     const int ax = (int16_t)((x0 + i * g->sx) >> 4), bx = (int16_t)((x0 + (i + 1) * g->sx) >> 4);
                     const int az = (int16_t)((z0 + j * g->sz) >> 4), bz = (int16_t)((z0 + (j + 1) * g->sz) >> 4);
+                    uint32_t tc = colour;
+                    if (fogOn && vz + radius > s_fog0) {
+                        const int32_t za0 = zOf(&zr, ax, 0, az), za1 = zOf(&zr, bx, 0, bz);
+                        if ((za0 < za1 ? za0 : za1) > s_fog1) continue;
+                        tc = gxColour(fade15(base15, (za0 + za1) >> 1));
+                    }
                     bindTex(&gslot[tile]);
                     int u[4], w[4];
                     texCorners(&s_gtrf[tile], 4, u, w);
-                    gxGround(ax, az, colour, u[0], w[0]);
-                    gxGround(bx, az, colour, u[1], w[1]);
-                    gxGround(bx, bz, colour, u[2], w[2]);
-                    gxGround(ax, bz, colour, u[3], w[3]);
+                    gxGround(ax, az, tc, u[0], w[0]);
+                    gxGround(bx, az, tc, u[1], w[1]);
+                    gxGround(bx, bz, tc, u[2], w[2]);
+                    gxGround(ax, bz, tc, u[3], w[3]);
                     *verts += 4;
                     (*faces)++;
                 }
@@ -547,6 +616,7 @@ void ndsWorldDraw(void)
         }
     }
 
+    fogSetup(far);
     drawSky(m);
 
     /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped */
@@ -571,18 +641,32 @@ void ndsWorldDraw(void)
             const struct SrVertex *v = &s_pv[p->vfirst];
             const struct SrStripFace *f = &s_pf[p->ffirst];
             loadMat(rv, rv, -cx, -cy, -cz);
+            const int fading = s_fogOn && cand[c].z + (int32_t)p->radius > s_fog0;
+            const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
             GFX_BEGIN = 1; /* quads */
             for (unsigned k = 0; k < p->fcount; k++, f++) {
                 if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); break; }
                 unsigned ti = f->tref;
                 if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
                 const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
+                int32_t z0 = 0, z1 = 0, z2 = 0, z3 = 0;
+                if (fading) {
+                    z0 = zOf(&zr, q0->x, q0->y, q0->z); z1 = zOf(&zr, q1->x, q1->y, q1->z);
+                    z2 = zOf(&zr, q2->x, q2->y, q2->z); z3 = zOf(&zr, q3->x, q3->y, q3->z);
+                    int32_t zmin = z0 < z1 ? z0 : z1; if (z2 < zmin) zmin = z2; if (z3 < zmin) zmin = z3;
+                    if (zmin > s_fog1) continue; /* wholly past the fog end */
+                }
                 bindTex(&slot[ti]);
                 int u[4], w[4];
                 texCorners(&s_tref[ti], 4, u, w);
                 uint32_t c0, c1, c2, c3;
                 if (f->flags & 0x80) {
-                    c0 = c1 = c2 = c3 = gxColour(f->flat);
+                    uint32_t fc = f->flat;
+                    if (fading) fc = fade15(fc, (z0 + z1 + z2 + z3) >> 2);
+                    c0 = c1 = c2 = c3 = gxColour(fc);
+                } else if (fading) {
+                    c0 = gxColour(fade15(q0->rgb & 0x7FFF, z0)); c1 = gxColour(fade15(q1->rgb & 0x7FFF, z1));
+                    c2 = gxColour(fade15(q2->rgb & 0x7FFF, z2)); c3 = gxColour(fade15(q3->rgb & 0x7FFF, z3));
                 } else {
                     c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
@@ -610,6 +694,8 @@ void ndsWorldDraw(void)
             if (rotating) composeEuler(rm, rv, rx, ry, rz);
             else memcpy(rm, rv, sizeof(rm));
             loadMat(rm, rv, kx - cx, ky - cy, kz - cz);
+            const int fading = s_fogOn && cand[c].z + (int32_t)d->radius > s_fog0;
+            const ZRow zr = zRow(rm, rv, kx - cx, ky - cy, kz - cz);
             const struct SrVertex *dv = &s_dv[d->vfirst];
             /* a large static decoration is cut into pieces, each culled on its own; its faces index the whole */
             unsigned npieces = d->ccount && s_dcl ? d->ccount : 1;
@@ -634,13 +720,21 @@ void ndsWorldDraw(void)
                         const unsigned hi = f->hi;
                         const unsigned s0 = f->i0 | ((hi & 1u) << 8), s1 = f->i1 | ((hi & 2u) << 7),
                                        s2 = f->i2 | ((hi & 4u) << 6), s3 = quad ? f->i3 | ((hi & 8u) << 5) : s2;
+                        int32_t z0 = 0, z1 = 0, z2 = 0, z3 = 0;
+                        if (fading) {
+                            z0 = zOf(&zr, dv[s0].x, dv[s0].y, dv[s0].z); z1 = zOf(&zr, dv[s1].x, dv[s1].y, dv[s1].z);
+                            z2 = zOf(&zr, dv[s2].x, dv[s2].y, dv[s2].z);
+                            z3 = quad ? zOf(&zr, dv[s3].x, dv[s3].y, dv[s3].z) : z2;
+                            int32_t zmin = z0 < z1 ? z0 : z1; if (z2 < zmin) zmin = z2; if (z3 < zmin) zmin = z3;
+                            if (zmin > s_fog1) continue;
+                        }
                         bindTex(&slot[ti]);
                         int u[4], w[4];
                         texCorners(&s_tref[ti], quad ? 4 : 3, u, w);
-                        vtx(&dv[s0], gxColour(dv[s0].rgb & 0x7FFF), u[0], w[0]);
-                        vtx(&dv[s1], gxColour(dv[s1].rgb & 0x7FFF), u[1], w[1]);
-                        vtx(&dv[s2], gxColour(dv[s2].rgb & 0x7FFF), u[2], w[2]);
-                        if (quad) vtx(&dv[s3], gxColour(dv[s3].rgb & 0x7FFF), u[3], w[3]);
+                        vtx(&dv[s0], gxColour(fading ? fade15(dv[s0].rgb & 0x7FFF, z0) : dv[s0].rgb & 0x7FFF), u[0], w[0]);
+                        vtx(&dv[s1], gxColour(fading ? fade15(dv[s1].rgb & 0x7FFF, z1) : dv[s1].rgb & 0x7FFF), u[1], w[1]);
+                        vtx(&dv[s2], gxColour(fading ? fade15(dv[s2].rgb & 0x7FFF, z2) : dv[s2].rgb & 0x7FFF), u[2], w[2]);
+                        if (quad) vtx(&dv[s3], gxColour(fading ? fade15(dv[s3].rgb & 0x7FFF, z3) : dv[s3].rgb & 0x7FFF), u[3], w[3]);
                         verts += quad ? 4 : 3;
                         faces++;
                     }
