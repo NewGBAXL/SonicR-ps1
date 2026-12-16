@@ -39,6 +39,12 @@ NdsGxStats g_ndsGx;
 
 #define FAR_PERCENT   60     /* plan D18: the PlayStation's draw distance, 60 % of the PC's */
 #define NEAR_PLANE    32
+/* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
+ * coordinates are large (distant polygons crossing a screen edge flew across the whole screen at world-unit scale). */
+#ifndef NDS_VIEW_SHIFT
+#define NDS_VIEW_SHIFT 4
+#endif
+#define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
 #define MAX_PARTS     1024
 
@@ -81,7 +87,8 @@ static void bindCourse(const uint8_t *pack)
 /* projection: x, y factors of the PlayStation's field of view on 256 x 192, w = cz, depth from near to far */
 static void loadProjection(int32_t far)
 {
-    const int32_t n = NEAR_PLANE;
+    far >>= VIEW_SHIFT;
+    const int32_t n = NEAR_PLANE >> VIEW_SHIFT;
     int32_t a = (int32_t)((((int64_t)(far + n)) << 12) / (far - n));
     int32_t b = -(int32_t)((((int64_t)2 * far * n) << 12) / (far - n));
     MATRIX_CONTROL = GL_PROJECTION;
@@ -106,20 +113,21 @@ static void loadProjection(int32_t far)
 /* the game's view rows (cx, cy, cz in world units from a vertex in world units) as a GX 4x3 matrix; columns first */
 static void loadView(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz)
 {
-    int64_t tx = -((int64_t)m[0] * cx + (int64_t)m[1] * cy + (int64_t)m[2] * cz);
-    int64_t ty = -((int64_t)m[3] * cx + (int64_t)m[4] * cy + (int64_t)m[5] * cz);
-    int64_t tz = -((int64_t)m[6] * cx + (int64_t)m[7] * cy + (int64_t)m[8] * cz);
+    int64_t tx = -((int64_t)m[0] * cx + (int64_t)m[1] * cy + (int64_t)m[2] * cz) >> VIEW_SHIFT;
+    int64_t ty = -((int64_t)m[3] * cx + (int64_t)m[4] * cy + (int64_t)m[5] * cz) >> VIEW_SHIFT;
+    int64_t tz = -((int64_t)m[6] * cx + (int64_t)m[7] * cy + (int64_t)m[8] * cz) >> VIEW_SHIFT;
+    const int sh = 12 - VIEW_SHIFT;
     MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_LOAD4x3 = (int32_t)m[0] << 12;   /* x column: what vertex x adds to (cx, cy, cz) */
-    MATRIX_LOAD4x3 = (int32_t)m[3] << 12;
-    MATRIX_LOAD4x3 = (int32_t)m[6] << 12;
-    MATRIX_LOAD4x3 = (int32_t)m[1] << 12;   /* y column */
-    MATRIX_LOAD4x3 = (int32_t)m[4] << 12;
-    MATRIX_LOAD4x3 = (int32_t)m[7] << 12;
-    MATRIX_LOAD4x3 = (int32_t)m[2] << 12;   /* z column */
-    MATRIX_LOAD4x3 = (int32_t)m[5] << 12;
-    MATRIX_LOAD4x3 = (int32_t)m[8] << 12;
-    MATRIX_LOAD4x3 = (int32_t)tx;           /* translation, raw 20.12: world units * 4096 / 4096 * 4096 */
+    MATRIX_LOAD4x3 = (int32_t)m[0] << sh;   /* x column: what vertex x adds to (cx, cy, cz) */
+    MATRIX_LOAD4x3 = (int32_t)m[3] << sh;
+    MATRIX_LOAD4x3 = (int32_t)m[6] << sh;
+    MATRIX_LOAD4x3 = (int32_t)m[1] << sh;   /* y column */
+    MATRIX_LOAD4x3 = (int32_t)m[4] << sh;
+    MATRIX_LOAD4x3 = (int32_t)m[7] << sh;
+    MATRIX_LOAD4x3 = (int32_t)m[2] << sh;   /* z column */
+    MATRIX_LOAD4x3 = (int32_t)m[5] << sh;
+    MATRIX_LOAD4x3 = (int32_t)m[8] << sh;
+    MATRIX_LOAD4x3 = (int32_t)tx;           /* translation, raw 20.12 */
     MATRIX_LOAD4x3 = (int32_t)ty;
     MATRIX_LOAD4x3 = (int32_t)tz;
 }
@@ -147,18 +155,18 @@ static inline void vtx(const struct SrVertex *v, uint32_t colour, int u, int t)
 static void loadLimb(const struct SrRacerLimb *L)
 {
     MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_LOAD4x3 = (int32_t)L->r[0] << 10;
-    MATRIX_LOAD4x3 = -((int32_t)L->r[3] << 10);
-    MATRIX_LOAD4x3 = (int32_t)L->r[6] << 10;
-    MATRIX_LOAD4x3 = (int32_t)L->r[1] << 10;
-    MATRIX_LOAD4x3 = -((int32_t)L->r[4] << 10);
-    MATRIX_LOAD4x3 = (int32_t)L->r[7] << 10;
-    MATRIX_LOAD4x3 = (int32_t)L->r[2] << 10;
-    MATRIX_LOAD4x3 = -((int32_t)L->r[5] << 10);
-    MATRIX_LOAD4x3 = (int32_t)L->r[8] << 10;
-    MATRIX_LOAD4x3 = L->t[0] * 1024;
-    MATRIX_LOAD4x3 = -L->t[1] * 1024;
-    MATRIX_LOAD4x3 = L->t[2] * 1024;
+    MATRIX_LOAD4x3 = (int32_t)L->r[0] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = -((int32_t)L->r[3] << (10 - VIEW_SHIFT));
+    MATRIX_LOAD4x3 = (int32_t)L->r[6] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = (int32_t)L->r[1] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = -((int32_t)L->r[4] << (10 - VIEW_SHIFT));
+    MATRIX_LOAD4x3 = (int32_t)L->r[7] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = (int32_t)L->r[2] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = -((int32_t)L->r[5] << (10 - VIEW_SHIFT));
+    MATRIX_LOAD4x3 = (int32_t)L->r[8] << (10 - VIEW_SHIFT);
+    MATRIX_LOAD4x3 = L->t[0] * (1024 >> VIEW_SHIFT);
+    MATRIX_LOAD4x3 = -L->t[1] * (1024 >> VIEW_SHIFT);
+    MATRIX_LOAD4x3 = L->t[2] * (1024 >> VIEW_SHIFT);
 }
 
 static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, unsigned uv)
