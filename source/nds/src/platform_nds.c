@@ -82,6 +82,10 @@ static unsigned s_frames; /* game frames run (counted by platform_frame; the deb
 void platform_frame(uint32_t frameStartMs)
 {
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
+#ifndef NDS_ANY_WEATHER
+    /* the test builds race in clear weather by day (rain and snow change the sky and the course pages) */
+    { extern int g_weatherType, g_timeOfDay; g_weatherType = 0; g_timeOfDay = 1; }
+#endif
     if ((++s_frames & 15u) == 0) {
         /* rows 21-23, 32 columns: save/restore the cursor so the log keeps its place. Row 21 is the game's own state:
          * the course, Sonic's world position, laps done and placing; it stays at 0 until a race has started. */

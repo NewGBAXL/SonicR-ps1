@@ -495,7 +495,7 @@ static inline int objDepth(int32_t d)
 {
     int32_t cz = (d - 8) >> VIEW_SHIFT; /* a little in front of the surface it sits on */
     if (cz < 1) cz = 1;
-    int32_t z = s_projA + (int32_t)(((int64_t)s_projB * 4096) / cz);
+    int32_t z = s_projA + s_projB / cz; /* z_ndc * 4096 = a + b / cz */
     return z > 0x0FFE ? 0x0FFE : z < -4095 ? -4095 : z;
 }
 
@@ -503,7 +503,7 @@ static void drawObjects(int32_t far)
 {
     static struct SrQuad bills[384];
     struct SrObjStats st;
-    const int nb = sr_objectsFrame(bills, 384, far, &st);
+    const int nb = sr_objectsFrame(bills, 384, far * 35 / 100, &st) /* only what is fairly near the player */;
     if (nb <= 0) return;
     {
         const int32_t f = (far + far / 2) >> VIEW_SHIFT, n = NEAR_PLANE >> VIEW_SHIFT;
