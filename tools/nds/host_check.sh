@@ -52,7 +52,7 @@ echo "compiled $N sources"
 if grep -qi "multiple definition" "$WORK/link.txt"; then
     echo "FAIL: defined twice:"; grep -i "multiple definition" "$WORK/link.txt" | sort -u | head -20; exit 1
 fi
-ALLOWED='^(defaultExceptionHandler|irqEnable|lcdMainOnTop|videoSetMode|videoSetModeSub|swiWaitForVBlank|scanKeys|keysHeld|keysDown|touchRead|consoleDemoInit|consoleInit|iprintf|fatInitDefault|nds_shim_reg|nds_shim_gfx|nds_shim_vram|vramSetBank[A-EH]|glInit|glEnable|glAlphaFunc|glClearColor|glClearPolyID|glClearDepth|glViewport|glFlush)$'
+ALLOWED='^(defaultExceptionHandler|irqEnable|lcdMainOnTop|videoSetMode|videoSetModeSub|swiWaitForVBlank|scanKeys|keysHeld|keysDown|touchRead|mmInit|mmStreamOpen|mmStreamClose|consoleDemoInit|consoleInit|iprintf|fatInitDefault|nds_shim_reg|nds_shim_gfx|nds_shim_vram|vramSetBank[A-EH]|glInit|glEnable|glAlphaFunc|glClearColor|glClearPolyID|glClearDepth|glViewport|glFlush)$'
 grep -o "undefined reference to \`[^']*'" "$WORK/link.txt" | sed "s/undefined reference to \`//; s/'$//" | sort -u > "$WORK/undef.txt"
 grep -Ev "$ALLOWED" "$WORK/undef.txt" > "$WORK/bad.txt" || true
 if [ -s "$WORK/bad.txt" ]; then echo "FAIL: nothing provides:"; sed 's/^/  /' "$WORK/bad.txt"; exit 1; fi

@@ -30,6 +30,7 @@ cp_all() { # dir pattern...
 # the packs first: they are what the game needs even if the copy of the original data below stops
 cp_all "" 'CRS?.PAK' 'TEX??.PAK'
 cp_all SKY 'SKY???.PAK'
+cp_all MUSIC 'MUSIC/TRK??.PCM'
 cp_all CHR 'CHM?.PAK' 'CHR?.PAK' 'SHR.PAK' 'ICN?.PAK'
 echo "staged $n packs into $DEST"
 [ -f "$DEST/CRS1.PAK" ] || echo "warning: no CRS1.PAK staged" >&2

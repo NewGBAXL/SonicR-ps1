@@ -8,13 +8,7 @@
 
 #include "sonicr_functions.h"
 
-/* ---- CD audio ---- */
-void PauseCD(void) {}
-void ResumeCD(void) {}
-int RunningFromSlowMedia(void) { return 0; }
-void sr_cdaHalt(void) {}
-void sr_cdaPlay(int track, int loop) { (void)track; (void)loop; }
-void sr_cdaVolume(int volume) { (void)volume; }
+/* ---- CD audio: music_nds.c ---- */
 
 /* ---- sound effects (the console's SPU voices) ---- */
 void sr_sndInit(void) {}
@@ -34,6 +28,3 @@ long sr_sndWavLen(const char *path) { (void)path; return 0; }
 int sr_cardCloseOK(void) { return 1; }
 void sr_cardDropCaches(void) {}
 
-/* racers.c holds the music while it reads a pack; there is no CD audio here */
-int sr_cdaHoldPush(void) { return 0; }
-void sr_cdaHoldPop(int held) { (void)held; }
