@@ -50,6 +50,7 @@ NdsGxStats g_ndsGx;
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
 #define GROUND_CAP    1500   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
+#define POLY_BUDGET   2000   /* the geometry engine keeps 2048 polygons a frame */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
 static uint32_t s_gen = 0xFFFFFFFFu;
@@ -120,6 +121,7 @@ static void bindCourse(const uint8_t *pack)
 }
 
 /* projection: x, y factors of the PlayStation's field of view on 256 x 192, w = cz, depth from near to far */
+static int32_t s_zBias; /* depth pulled toward the eye, ndc/4096 (racers: they win the depth test against the shadows) */
 static void loadProjection(int32_t far, int ground)
 {
     far >>= VIEW_SHIFT;
@@ -140,7 +142,7 @@ static void loadProjection(int32_t far, int ground)
     /* the ground has depth 0.9995 whatever its distance (z' = 0.9995 + 0.0002 z): behind every other face (they stay
      * under 0.999 inside the far plane) and in front of the sky (0.99976); the PlayStation draws it into the farthest
      * bucket for the same reason */
-    MATRIX_LOAD4x4 = ground ? 4094 : a;
+    MATRIX_LOAD4x4 = ground ? 4094 : a - s_zBias;
     MATRIX_LOAD4x4 = 4096;  /* w = cz */
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
@@ -433,7 +435,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
             const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
             int32_t vz;
             if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
-            if (*verts + 4 > VERTEX_BUDGET) { g_ndsGx.skipped++; continue; }
+            if (*verts + 4 > VERTEX_BUDGET || *faces >= POLY_BUDGET) { g_ndsGx.skipped++; continue; }
             const int cheap = *verts + 16 * 4 > GROUND_CAP;
             const int xa = (int16_t)(x0 >> 4), xb = (int16_t)((x0 + 4 * g->sx) >> 4);
             const int za = (int16_t)(z0 >> 4), zb = (int16_t)((z0 + 4 * g->sz) >> 4);
@@ -503,7 +505,7 @@ static void drawObjects(int32_t far)
 {
     static struct SrQuad bills[384];
     struct SrObjStats st;
-    const int nb = sr_objectsFrame(bills, 384, far * 35 / 100, &st) /* only what is fairly near the player */;
+    const int nb = sr_objectsFrame(bills, 384, far * 50 / 100, &st) /* only what is fairly near the player */;
     if (nb <= 0) return;
     {
         const int32_t f = (far + far / 2) >> VIEW_SHIFT, n = NEAR_PLANE >> VIEW_SHIFT;
@@ -773,9 +775,9 @@ void ndsWorldDraw(void)
     /* the draw distance follows the geometry engine's room: when the last frame filled it, the far end (and the fog
  * that hides it) comes in; when it had plenty left, it goes back out to the target */
     static int s_farPct = FAR_PERCENT;
-    int hit = g_ndsGx.polyRam > 1950 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
+    int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
     if (hit) { if (s_farPct > 28) s_farPct -= 2; }
-    else if (g_ndsGx.polyRam < 1700 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
+    else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
     if (far < 1024) far = 1024;
 
@@ -828,7 +830,11 @@ void ndsWorldDraw(void)
     drawGround(m, cx, cy, cz, far, &verts, &faces);
     loadProjection(far + far / 2, 0);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
+    s_zBias = 6;
+    loadProjection(far + far / 2, 0);
     drawRacers(far, &verts);
+    s_zBias = 0;
+    loadProjection(far + far / 2, 0);
 
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1);
     int32_t rv[9];
@@ -849,7 +855,7 @@ void ndsWorldDraw(void)
             const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
             GFX_BEGIN = 1; /* quads */
             for (unsigned k = 0; k < p->fcount; k++, f++) {
-                if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); break; }
+                if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); break; }
                 unsigned ti = f->tref;
                 if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
                 const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
@@ -918,7 +924,7 @@ void ndsWorldDraw(void)
                     const struct SrDecoFace *f = df;
                     for (unsigned k = 0; k < nf; k++, f++) {
                         if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
-                        if (verts + 4 > VERTEX_BUDGET) { skipped++; continue; }
+                        if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped++; continue; }
                         unsigned ti = f->tref;
                         if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
                         const unsigned hi = f->hi;
