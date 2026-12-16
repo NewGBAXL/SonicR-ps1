@@ -60,6 +60,11 @@ static const struct SrDeco *s_decos;
 static const struct SrVertex *s_dv;
 static const struct SrDecoFace *s_df;
 static const struct SrDecoCluster *s_dcl;
+static const struct SrGridInfo *s_grid;
+static const uint8_t *s_gvis, *s_tmap;
+static const struct SrGridLod *s_glod;
+static const struct SrTexRef *s_gtrf;
+static uint32_t s_gridBlocks[32]; /* per block row: bit b = the 4 x 4 block holds a drawn tile */
 
 void ndsGxInit(void)
 {
@@ -89,13 +94,31 @@ static void bindCourse(const uint8_t *pack)
     s_dv = (const struct SrVertex *)sr_packSection(pack, SRPK_ID('D', 'V', 'T', 'X'), &size);
     s_df = (const struct SrDecoFace *)sr_packSection(pack, SRPK_ID('D', 'F', 'A', 'C'), &size);
     s_dcl = (const struct SrDecoCluster *)sr_packSection(pack, SRPK_ID('D', 'C', 'L', 'U'), &size);
+    s_grid = (const struct SrGridInfo *)sr_packSection(pack, SRPK_ID('G', 'R', 'I', 'D'), &size);
+    s_gvis = sr_packSection(pack, SRPK_ID('G', 'V', 'I', 'S'), &size);
+    s_tmap = sr_packSection(pack, SRPK_ID('T', 'M', 'A', 'P'), &size);
+    s_glod = (const struct SrGridLod *)sr_packSection(pack, SRPK_ID('G', 'L', 'O', 'D'), &size);
+    s_gtrf = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('G', 'T', 'R', 'F'), &size);
+    {
+        uint32_t gs = 0;
+        const void *gt = sr_packSection(pack, SRPK_ID('G', 'T', 'R', 'F'), &gs);
+        if (!gt || gs < 120 * sizeof(struct SrTexRef) || !s_gvis || !s_tmap) s_grid = 0;
+    }
+    for (unsigned r = 0; r < 32; r++) {
+        s_gridBlocks[r] = 0;
+        for (unsigned b = 0; b < 32 && s_grid; b++)
+            for (unsigned t = 0; t < 16; t++) {
+                const unsigned tile = s_tmap[(r * 4 + t / 4) * 256 + b * 4 + t % 4];
+                if (tile < 120 && s_gvis[tile]) { s_gridBlocks[r] |= 1u << b; break; }
+            }
+    }
     swiWaitForVBlank(); /* nothing of the last frame still reads the texture banks */
     swiWaitForVBlank();
     ndsTexBind(pack);
 }
 
 /* projection: x, y factors of the PlayStation's field of view on 256 x 192, w = cz, depth from near to far */
-static void loadProjection(int32_t far)
+static void loadProjection(int32_t far, int ground)
 {
     far >>= VIEW_SHIFT;
     const int32_t n = NEAR_PLANE >> VIEW_SHIFT;
@@ -112,11 +135,14 @@ static void loadProjection(int32_t far)
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
-    MATRIX_LOAD4x4 = a;
+    /* the ground has depth 0.9995 whatever its distance (z' = 0.9995 + 0.0002 z): behind every other face (they stay
+     * under 0.999 inside the far plane) and in front of the sky (0.99976); the PlayStation draws it into the farthest
+     * bucket for the same reason */
+    MATRIX_LOAD4x4 = ground ? 4094 : a;
     MATRIX_LOAD4x4 = 4096;  /* w = cz */
     MATRIX_LOAD4x4 = 0;
     MATRIX_LOAD4x4 = 0;
-    MATRIX_LOAD4x4 = b;
+    MATRIX_LOAD4x4 = ground ? -3 : b;
     MATRIX_LOAD4x4 = 0;
 }
 
@@ -292,6 +318,92 @@ typedef struct {
     uint16_t idx;
 } Cand;
 
+/* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
+
+#define LOD_PCT 30 /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
+
+static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
+{
+    GFX_COLOR = colour;
+    GFX_TEX_COORD = (uint32_t)((u << 4) & 0xFFFF) | ((uint32_t)(v << 4) << 16);
+    GFX_VERTEX16 = (uint16_t)x; /* y = 0 in the high half */
+    GFX_VERTEX16 = (uint16_t)z;
+}
+
+static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, int32_t far, int *verts, int *faces)
+{
+    if (!s_grid) return;
+    const struct SrGridInfo *g = s_grid;
+    const int32_t asx = g->sx < 0 ? -g->sx : g->sx, asz = g->sz < 0 ? -g->sz : g->sz;
+    const int32_t radius = ((asx + asz) * 4 * 3 / 4) >> 4; /* > half the diagonal of 4 x 4 tiles */
+    const int32_t farG = far * 9 / 10;                      /* culled at the fog end, as the track */
+    const int32_t span = farG + radius;
+    const uint32_t colour = gxColour(g->rgb & 0x7FFF);
+    int32_t c0 = (int32_t)(((int64_t)(cx - (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) - 1;
+    int32_t c1 = (int32_t)(((int64_t)(cx + (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) + 1;
+    int32_t r0 = (int32_t)(((int64_t)(cz - (g->sz > 0 ? span : -span)) * 16 - g->z0) / ((int64_t)g->sz * 4)) - 1;
+    int32_t r1 = (int32_t)(((int64_t)(cz + (g->sz > 0 ? span : -span)) * 16 - g->z0) / ((int64_t)g->sz * 4)) + 1;
+    if (c0 < 0) c0 = 0;
+    if (r0 < 0) r0 = 0;
+    if (c1 > 31) c1 = 31;
+    if (r1 > 31) r1 = 31;
+    if (c0 > c1 || r0 > r1) return;
+    const int32_t lodW = s_glod ? far * LOD_PCT / 100 : 0x7fffffff;
+    const NdsTexSlot *gslot = ndsGroundSlots(), *lslot = ndsLodSlots();
+    int32_t rv[9];
+    for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
+
+    loadProjection(far + far / 2, 1);
+    loadMat(rv, rv, -cx, -cy, -cz);
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(4);
+    s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    GFX_BEGIN = 1;
+    for (int32_t br = r0; br <= r1; br++) {
+        for (int32_t bc = c0; bc <= c1; bc++) {
+            if (!(s_gridBlocks[br] >> bc & 1)) continue;
+            const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
+            int32_t vz;
+            if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
+            if (*verts + 16 * 4 > VERTEX_BUDGET) { g_ndsGx.skipped++; continue; }
+            const int xa = (int16_t)(x0 >> 4), xb = (int16_t)((x0 + 4 * g->sx) >> 4);
+            const int za = (int16_t)(z0 >> 4), zb = (int16_t)((z0 + 4 * g->sz) >> 4);
+            if (vz - radius >= lodW) {
+                /* far: the whole block as one quad of the LOD page (2 x 2 texels a tile, inclusive) */
+                const NdsTexSlot *ts = &lslot[((br >> 3) << 2) + (bc >> 3)];
+                if (ts->tex) {
+                    bindTex(ts);
+                    const int u0 = 8 * bc, u1 = u0 + 7 + 1, v0 = 8 * br, v1 = v0 + 7 + 1;
+                    gxGround(xa, za, colour, u0, v0);
+                    gxGround(xb, za, colour, u1, v0);
+                    gxGround(xb, zb, colour, u1, v1);
+                    gxGround(xa, zb, colour, u0, v1);
+                    *verts += 4;
+                    (*faces)++;
+                    continue;
+                }
+            }
+            const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
+            for (int j = 0; j < 4; j++, tm += 256)
+                for (int i = 0; i < 4; i++) {
+                    const unsigned tile = tm[i];
+                    if (tile >= 120 || !s_gvis[tile] || !gslot[tile].tex) continue;
+                    const int ax = (int16_t)((x0 + i * g->sx) >> 4), bx = (int16_t)((x0 + (i + 1) * g->sx) >> 4);
+                    const int az = (int16_t)((z0 + j * g->sz) >> 4), bz = (int16_t)((z0 + (j + 1) * g->sz) >> 4);
+                    bindTex(&gslot[tile]);
+                    int u[4], w[4];
+                    texCorners(&s_gtrf[tile], 4, u, w);
+                    gxGround(ax, az, colour, u[0], w[0]);
+                    gxGround(bx, az, colour, u[1], w[1]);
+                    gxGround(bx, bz, colour, u[2], w[2]);
+                    gxGround(ax, bz, colour, u[3], w[3]);
+                    *verts += 4;
+                    (*faces)++;
+                }
+        }
+    }
+    GFX_END = 0;
+}
+
 /* ---- the sky: the game's 2D backdrop (World::drawBackdrop in render/world.cpp) -------------------------------- */
 
 #define SKY_PAN_W 1664 /* g_parallaxWidth: 6.5 strips of 256 */
@@ -438,7 +550,7 @@ void ndsWorldDraw(void)
     drawSky(m);
 
     /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped */
-    loadProjection(far + far / 2);
+    loadProjection(far + far / 2, 0);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     int verts = 0;
     drawRacers(far, &verts);
@@ -537,6 +649,8 @@ void ndsWorldDraw(void)
             }
         }
     }
+
+    drawGround(m, cx, cy, cz, far, &verts, &faces);
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;

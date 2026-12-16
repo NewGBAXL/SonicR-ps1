@@ -121,6 +121,8 @@ static int allocPalette(unsigned clut, unsigned depth)
 
 static NdsTexSlot s_racerTex[2];
 static NdsTexSlot s_skyTex;
+static NdsTexSlot s_groundTex[120];  /* GTRF: one per ground tile number */
+static NdsTexSlot s_lodTex[16];      /* GLOD: one CLUT per 64 x 64 cell of the ground LOD page */
 
 /* one texture reference as the DS's two words (tex = 0 when the page or palette did not fit) */
 static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
@@ -168,6 +170,18 @@ int ndsTexBind(const uint8_t *pack)
      * CLUT (0, 510)), uploaded with the shared set */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
+    /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */
+    memset(s_groundTex, 0, sizeof(s_groundTex));
+    memset(s_lodTex, 0, sizeof(s_lodTex));
+    {
+        uint32_t gs = 0;
+        const struct SrTexRef *gt = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('G', 'T', 'R', 'F'), &gs);
+        if (gt && gs >= 120 * sizeof(*gt))
+            for (unsigned i = 0; i < 120; i++) makeSlot(gt[i].tpage, gt[i].clut, &s_groundTex[i]);
+        const struct SrGridLod *gl = (const struct SrGridLod *)sr_packSection(pack, SRPK_ID('G', 'L', 'O', 'D'), &gs);
+        if (gl && gs >= sizeof(*gl))
+            for (unsigned k = 0; k < 16; k++) makeSlot(gl->tpage, gl->clut + k, &s_lodTex[k]);
+    }
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
     const struct SrSkyStats *sk = sr_courseSky();
@@ -193,3 +207,6 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
 const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }
 
 const NdsTexSlot *ndsSkyTex(void) { return &s_skyTex; }
+
+const NdsTexSlot *ndsGroundSlots(void) { return s_groundTex; }
+const NdsTexSlot *ndsLodSlots(void) { return s_lodTex; }
