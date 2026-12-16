@@ -121,6 +121,7 @@ static int allocPalette(unsigned clut, unsigned depth)
 
 static NdsTexSlot s_racerTex[2];
 static NdsTexSlot s_skyTex;
+static NdsTexSlot s_miscTex[17];     /* MISC00 (rings, effects), then the 16 CLUT cells of MISC01 */
 static NdsTexSlot s_groundTex[120];  /* GTRF: one per ground tile number */
 static NdsTexSlot s_lodTex[16];      /* GLOD: one CLUT per 64 x 64 cell of the ground LOD page */
 
@@ -170,6 +171,10 @@ int ndsTexBind(const uint8_t *pack)
      * CLUT (0, 510)), uploaded with the shared set */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
+    /* the objects' shared pages (render/objects.cpp): MISC00 8-bit at (576, 256), CLUT (0, 508); MISC01 4-bit at
+     * (704, 256), a 16-colour CLUT per 64 x 64 cell at (16 cell, 507) */
+    makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
+    for (unsigned k = 0; k < 16; k++) makeSlot((704 / 64) | (1 << 4), (507u << 6) + k, &s_miscTex[1 + k]);
     /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */
     memset(s_groundTex, 0, sizeof(s_groundTex));
     memset(s_lodTex, 0, sizeof(s_lodTex));
@@ -205,6 +210,8 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
 }
 
 const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }
+
+const NdsTexSlot *ndsMiscTex(unsigned page, unsigned cell) { return &s_miscTex[page ? 1 + (cell & 15) : 0]; }
 
 const NdsTexSlot *ndsSkyTex(void) { return &s_skyTex; }
 

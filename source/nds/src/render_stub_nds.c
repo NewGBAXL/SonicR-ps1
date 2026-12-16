@@ -31,12 +31,6 @@ void Draw3DModelD3D(int xOffset, int yOffset, int zBase, int angleA, int rotatio
 {
     (void)xOffset; (void)yOffset; (void)zBase; (void)angleA; (void)rotation; (void)angleC; (void)objPtr; (void)scale;
 }
-void DrawTexturedQuad(int xPos, int yPos, int depth, int width, int height, int tpage, int uvX, int uvY, int uvW,
-                      int uvH, unsigned int color)
-{
-    (void)xPos; (void)yPos; (void)depth; (void)width; (void)height; (void)tpage; (void)uvX; (void)uvY; (void)uvW;
-    (void)uvH; (void)color;
-}
 void RenderWavingMenuBackground(void) {}
 void RenderCharacterCredits(int a, int b, int c, int d, int e, int f, Player *p)
 {
@@ -45,10 +39,6 @@ void RenderCharacterCredits(int a, int b, int c, int d, int e, int f, Player *p)
 void RenderCharacterOnPodium(int xOff, int yOff, int zOffset, int angleC, int angleD, int angleE, Player *player)
 {
     (void)xOff; (void)yOff; (void)zOffset; (void)angleC; (void)angleD; (void)angleE; (void)player;
-}
-void sr_irisQuad(int x0, int y0, int x1, int y1, int x2, int y2, int x3, int y3)
-{
-    (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3;
 }
 
 
@@ -64,7 +54,6 @@ void sr_frontTint(int r, int g, int b) { (void)r; (void)g; (void)b; }
 void sr_frontNextLang(void) {}
 void sr_frontParticles(void) {}
 void sr_frontSubRect(int tpage, const char *filename) { (void)tpage; (void)filename; }
-void sr_tpageLoaded(int tpage, const char *filename) { (void)tpage; (void)filename; }
 void sr_frontEnvModel(int a, int b, int c, int d, int e, int f, int g, int h)
 {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
@@ -81,3 +70,15 @@ void *sr_frontScratch(unsigned int bytes)
     return bytes <= sizeof(s_scratch) ? s_scratch : (void *)0;
 }
 void sr_frontRacersMoving(void) {}
+
+/* the front end's quad queue (game/front.c) is not built on the DS yet: hud.c's menu paths call these */
+volatile uint32_t g_srFrontStats[6];
+void sr_frontPageLoaded(int tpage, const char *filename) { (void)tpage; (void)filename; }
+int sr_frontMap(int tpage, uint16_t *tp, uint16_t *clut) { (void)tpage; (void)tp; (void)clut; return 0; }
+void sr_frontAdd(int x0, int y0, int x1, int y1, int depth, uint16_t tp, uint16_t clut, int u, int v, int w, int h,
+                 unsigned color)
+{
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)depth; (void)tp; (void)clut; (void)u; (void)v; (void)w; (void)h;
+    (void)color;
+}
+void sr_frontIris(const int16_t *x, const int16_t *y) { (void)x; (void)y; }

@@ -29,6 +29,7 @@
 #include "gen/srpack.h"
 #include "nds_gx.h"
 #include "game/racers.h"
+#include "game/objects.h"
 #include "game/sr_console.h"
 #include "sonicr_globals.h"
 
@@ -48,6 +49,7 @@ NdsGxStats g_ndsGx;
 #endif
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
+#define GROUND_CAP    1500   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
 static uint32_t s_gen = 0xFFFFFFFFu;
@@ -204,7 +206,7 @@ static inline uint32_t gxColour(uint32_t c)
 static inline void vtx(const struct SrVertex *v, uint32_t colour, int u, int t)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = (uint32_t)((u << 4) & 0xFFFF) | ((uint32_t)(t << 4) << 16);
+    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)t << 16);
     GFX_VERTEX16 = ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x;
     GFX_VERTEX16 = (uint16_t)v->z;
 }
@@ -352,7 +354,12 @@ static inline void texCorners(const struct SrTexRef *t, int n, int u[4], int w[4
     w[0] = t->v0; w[1] = t->v1; w[2] = t->v2; w[3] = t->v3;
     int umin = u[0], wmin = w[0];
     for (int i = 1; i < n; i++) { if (u[i] < umin) umin = u[i]; if (w[i] < wmin) wmin = w[i]; }
-    for (int i = 0; i < n; i++) { u[i] += u[i] > umin; w[i] += w[i] > wmin; }
+    /* in 1/16 texel, pulled 1/8 texel inside the cell on every side: the rasteriser's rounding at a cell's edge
+     * sampled the neighbouring cell of the page (a thin seam of another texture) */
+    for (int i = 0; i < n; i++) {
+        u[i] = u[i] > umin ? (u[i] + 1) * 16 - 2 : u[i] * 16 + 2;
+        w[i] = w[i] > wmin ? (w[i] + 1) * 16 - 2 : w[i] * 16 + 2;
+    }
 }
 
 /* the game's sphere test: behind the eye, past the far distance, off the screen; vz = depth of the centre */
@@ -379,12 +386,12 @@ typedef struct {
 
 /* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
 
-#define LOD_PCT 30 /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
+#define LOD_PCT 20 /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
 
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = (uint32_t)((u << 4) & 0xFFFF) | ((uint32_t)(v << 4) << 16);
+    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)v << 16);
     GFX_VERTEX16 = (uint16_t)x; /* y = 0 in the high half */
     GFX_VERTEX16 = (uint16_t)z;
 }
@@ -426,15 +433,16 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
             const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
             int32_t vz;
             if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
-            if (*verts + 16 * 4 > VERTEX_BUDGET) { g_ndsGx.skipped++; continue; }
+            if (*verts + 4 > VERTEX_BUDGET) { g_ndsGx.skipped++; continue; }
+            const int cheap = *verts + 16 * 4 > GROUND_CAP;
             const int xa = (int16_t)(x0 >> 4), xb = (int16_t)((x0 + 4 * g->sx) >> 4);
             const int za = (int16_t)(z0 >> 4), zb = (int16_t)((z0 + 4 * g->sz) >> 4);
-            if (vz - radius >= lodW) {
+            if (cheap || vz - radius >= lodW) {
                 /* far: the whole block as one quad of the LOD page (2 x 2 texels a tile, inclusive) */
                 const NdsTexSlot *ts = &lslot[((br >> 3) << 2) + (bc >> 3)];
                 if (ts->tex) {
                     bindTex(ts);
-                    const int u0 = 8 * bc, u1 = u0 + 7 + 1, v0 = 8 * br, v1 = v0 + 7 + 1;
+                    const int u0 = 8 * bc * 16 + 2, u1 = (8 * bc + 8) * 16 - 2, v0 = 8 * br * 16 + 2, v1 = (8 * br + 8) * 16 - 2;
                     const uint32_t lc = fogOn ? gxColour(fade15(base15, vz)) : colour;
                     gxGround(xa, za, lc, u0, v0);
                     gxGround(xb, za, lc, u1, v0);
@@ -445,6 +453,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                     continue;
                 }
             }
+            if (*verts + 16 * 4 > VERTEX_BUDGET) continue;
             const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
             for (int j = 0; j < 4; j++, tm += 256)
                 for (int i = 0; i < 4; i++) {
@@ -471,6 +480,66 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
         }
     }
     GFX_END = 0;
+}
+
+
+/* ---- the race objects (rings, ring chasers, collect effects, shadows): game/objects.c gives screen-space quads of
+ * the shared pages; each goes out under an identity projection at the depth the world's projection would give its
+ * camera depth, so the track still hides what is behind it. The course page, HUD page, balloons and the speed-pad
+ * ribbon are not drawn yet. ---- */
+static inline int skyX(int x);
+static inline int skyY(int y);
+static int32_t s_projA, s_projB; /* the world projection's depth terms, raw 4.12 (loadProjection) */
+
+static inline int objDepth(int32_t d)
+{
+    int32_t cz = (d - 8) >> VIEW_SHIFT; /* a little in front of the surface it sits on */
+    if (cz < 1) cz = 1;
+    int32_t z = s_projA + (int32_t)(((int64_t)s_projB * 4096) / cz);
+    return z > 0x0FFE ? 0x0FFE : z < -4095 ? -4095 : z;
+}
+
+static void drawObjects(int32_t far)
+{
+    static struct SrQuad bills[384];
+    struct SrObjStats st;
+    const int nb = sr_objectsFrame(bills, 384, far, &st);
+    if (nb <= 0) return;
+    {
+        const int32_t f = (far + far / 2) >> VIEW_SHIFT, n = NEAR_PLANE >> VIEW_SHIFT;
+        s_projA = (int32_t)((((int64_t)(f + n)) << 12) / (f - n));
+        s_projB = -(int32_t)((((int64_t)2 * f * n) << 12) / (f - n));
+    }
+    MATRIX_CONTROL = GL_PROJECTION;
+    MATRIX_IDENTITY = 0;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_IDENTITY = 0;
+    s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    for (int i = 0; i < nb; i++) {
+        const struct SrQuad *o = &bills[i];
+        if (o->page != SR_PAGE_MISC00 && o->page != SR_PAGE_MISC01) continue;
+        if (o->blend == SR_BLEND_GRAD || o->blend == SR_BLEND_GOURAUD || o->blend == SR_BLEND_LIT) continue;
+        const NdsTexSlot *ts = ndsMiscTex(o->page == SR_PAGE_MISC01, (o->v0 >> 6) * 4 + (o->u0 >> 6));
+        if (!ts->tex) continue;
+        /* half and additive blends: the DS's blending, 50 % (a polygon with alpha in 1..30 is translucent) */
+        const unsigned alpha = o->blend == SR_BLEND_NONE ? 31 : o->blend == SR_BLEND_ADD ? 20 : 16;
+        GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(5 + (i & 7));
+        bindTex(ts);
+        const uint32_t col = o->blend == SR_BLEND_HALF2X ? 0x7FFF : 0x4210; /* texel x 1 (GPU 0x80 = neutral) */
+        const int z = objDepth(o->depth);
+        const int uL = o->u0 * 16 + 2, uR = (o->u1 + 1) * 16 - 2, vT = o->v0 * 16 + 2, vB = (o->v1 + 1) * 16 - 2;
+        GFX_BEGIN = 1;
+        GFX_COLOR = gxColour(col);
+        for (int k = 0; k < 4; k++) {
+            /* corners in the GPU's order TL TR BL BR -> the quad's order TL TR BR BL */
+            static const unsigned order[4] = {0, 1, 3, 2};
+            const unsigned c = order[k];
+            GFX_TEX_COORD = (uint32_t)((c & 1 ? uR : uL) & 0xFFFF) | ((uint32_t)(c & 2 ? vB : vT) << 16);
+            GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(o->y[c]) << 16) | (uint16_t)skyX(o->x[c]);
+            GFX_VERTEX16 = (uint16_t)z;
+        }
+        GFX_END = 0;
+    }
 }
 
 /* ---- the sky: the game's 2D backdrop (World::drawBackdrop in render/world.cpp) -------------------------------- */
@@ -701,7 +770,13 @@ void ndsWorldDraw(void)
     int16_t m[9];
     static const unsigned kUsed[9] = {0, 4, 8, 1, 5, 9, 2, 6, 10}; /* draw_frame.cpp gameCamera */
     for (unsigned i = 0; i < 9; i++) m[i] = (int16_t)g_viewMtx[kUsed[i]];
-    int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * FAR_PERCENT / 100;
+    /* the draw distance follows the geometry engine's room: when the last frame filled it, the far end (and the fog
+ * that hides it) comes in; when it had plenty left, it goes back out to the target */
+    static int s_farPct = FAR_PERCENT;
+    int hit = g_ndsGx.polyRam > 1950 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
+    if (hit) { if (s_farPct > 28) s_farPct -= 2; }
+    else if (g_ndsGx.polyRam < 1700 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
+    int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
     if (far < 1024) far = 1024;
 
     /* parts and decorations that can be seen, nearest first (idx < nparts: a part, else decoration idx - nparts) */
@@ -747,6 +822,12 @@ void ndsWorldDraw(void)
     loadProjection(far + far / 2, 0);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     int verts = 0;
+    int faces = 0, skipped = 0;
+    /* the ground first: its depth is behind everything, so only the room it takes matters, and drawn last it was
+     * the first thing the full vertex memory dropped */
+    drawGround(m, cx, cy, cz, far, &verts, &faces);
+    loadProjection(far + far / 2, 0);
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     drawRacers(far, &verts);
 
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1);
@@ -755,7 +836,6 @@ void ndsWorldDraw(void)
 
     unsigned slotCount = 0;
     const NdsTexSlot *slot = ndsTexSlots(&slotCount);
-    int faces = 0, skipped = 0;
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
 
     for (unsigned c = 0; c < nc; c++) {
@@ -868,7 +948,7 @@ void ndsWorldDraw(void)
         }
     }
 
-    drawGround(m, cx, cy, cz, far, &verts, &faces);
+    drawObjects(far);
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
