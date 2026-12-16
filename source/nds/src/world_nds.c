@@ -510,8 +510,37 @@ static inline void skyVtx(int x, int y, int u, int v)
     GFX_VERTEX16 = 0x0FFF; /* the far end of the depth range: everything else is in front */
 }
 
-/* The background: the sky colour is the clear colour; the panorama strips sit above the horizon, scrolled by the
- * heading. The water's reflection under the horizon is not drawn yet. Run before the 3D projection is loaded. */
+/* ---- the water (FUN_0045ca28 in render/world.cpp): rows of the panorama mirrored under the horizon, in 32-pixel
+ * substrips whose corners the game's ripple moves, tinted by the blue gradient, over a flat fill. Simplified for the
+ * DS (plan D17): the gradient's part above 1/2 (an additive pass on the PlayStation) is left out, so the water is a
+ * little darker than the game's; 6 rows of the 8. ---- */
+#define WATER_ROW_H 16
+#define WATER_SUB   32
+#define WATER_ROWS  6
+extern int g_isPaused, g_weatherType;
+static uint16_t s_waterScroll[5];
+static const uint32_t kWaterArgb[9] = {0x3F5F7F, 0x4F6F8F, 0x5F7F9F, 0x6F8FAF, 0x7F9FBF,
+                                       0x8FAFCF, 0x9FBFDF, 0xAFCFEF, 0xBFDFFF};
+
+/* the gradient's modulating part (each channel up to 1/2) as a GX colour */
+static inline uint32_t waterCol(uint32_t argb)
+{
+    uint32_t r = argb & 0xFF, g = (argb >> 8) & 0xFF, b = (argb >> 16) & 0xFF;
+    r = (r < 128 ? r : 128) >> 3; g = (g < 128 ? g : 128) >> 3; b = (b < 128 ? b : 128) >> 3;
+    return gxColour(r | (g << 5) | (b << 10));
+}
+#define WATER_CH(k, shift) (((kWaterArgb[k] >> (shift)) & 0xFF))
+
+static inline void skyFlat(int x, int y, uint32_t colour)
+{
+    GFX_COLOR = colour;
+    GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(y) << 16) | (uint16_t)skyX(x);
+    GFX_VERTEX16 = 0x0FFF;
+}
+
+/* The background, all at the far end of the depth range and drawn in the order that the first one drawn stays
+ * (equal depth does not overwrite): the water rows, the panorama strips above the horizon, the water's flat fill.
+ * The sky colour is the clear colour. Run before the 3D projection is loaded. */
 static void drawSky(const int16_t m[9])
 {
     const struct SrSkyStats *sk = sr_courseSky();
@@ -525,11 +554,14 @@ static void drawSky(const int16_t m[9])
     int32_t horizon = 120 + (256 * m[7]) / m[4];
     if (s_info->course == 5) horizon += 64;
     const int top = horizon - SKY_H;
-    if (horizon < -400 || top > 640 || horizon > 900 || top < -900) return; /* beyond the GX vertex range, or off screen */
+    const int water = s_info->course != 5 && horizon <= 239 && horizon >= -2000;
+    const int strips = !(horizon < -400 || top > 640 || horizon > 900 || top < -900); /* inside the GX vertex range */
+    if (!water && !strips) return;
     const int32_t h = heading(m[0], m[2]);
     int32_t scroll = (SKY_PAN_W - 1) - ((h * SKY_PAN_W) >> 12) + (SKY_PAN_W * kPanMult[s_info->course % 6]) / 256;
     while (scroll >= SKY_PAN_W) scroll -= SKY_PAN_W;
     while (scroll < 0) scroll += SKY_PAN_W;
+    const int startX = -(scroll & 255), band0 = scroll >> 8;
 
     MATRIX_CONTROL = GL_PROJECTION;
     MATRIX_IDENTITY = 0;
@@ -538,24 +570,116 @@ static void drawSky(const int16_t m[9])
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(3);
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
     bindTex(ts);
-    GFX_BEGIN = 1;
-    GFX_COLOR = 0x7FFF; /* white: the texel as it is */
-    int bx = -(scroll & 255), bandIdx = scroll >> 8;
-    while (bx <= 320) {
-        const int wdt = bandIdx == 6 ? SKY_BAND / 2 : SKY_BAND;
-        if (bx + wdt > 0) {
-            const int p = bandIdx >> 1;
-            const int u0 = ((bandIdx & 1) && bandIdx != 6) ? 128 : 0, u1 = u0 + (bandIdx == 6 ? 63 : 127) + 1;
-            const int v0 = p * 64 + 1, v1 = p * 64 + 63 + 1;
-            skyVtx(bx, top, u0, v0);
-            skyVtx(bx + wdt, top, u1, v0);
-            skyVtx(bx + wdt, horizon, u1, v1);
-            skyVtx(bx, horizon, u0, v1);
+
+    /* ripple: five scroll counters, eight octaves of four samples (the game's, steps skipped while paused or in snow) */
+    int16_t nx[37], ny[37];
+    if (water) {
+        if (g_isPaused == 0 && g_weatherType != 2) {
+            s_waterScroll[0] = (s_waterScroll[0] + 0x13) & 0xfff;
+            s_waterScroll[1] = (s_waterScroll[1] - 0x22) & 0xfff;
+            s_waterScroll[2] = (s_waterScroll[2] + 0x19) & 0xfff;
+            s_waterScroll[3] = (s_waterScroll[3] - 0x2A) & 0xfff;
+            s_waterScroll[4] = (s_waterScroll[4] + 0x1B) & 0xfff;
         }
-        bx += wdt;
-        bandIdx = bandIdx == 6 ? 0 : bandIdx + 1;
+        int32_t sA = s_waterScroll[0], sB = s_waterScroll[1], sC = s_waterScroll[2], sD = s_waterScroll[3], sE = s_waterScroll[4];
+        for (int k = 0; k < 5; k++) nx[k] = ny[k] = 0;
+        for (int f = 0; f < 8; f++) {
+            const int32_t amp = 128 * (2 + f) / 10;
+            for (int sp = 0; sp < 4; sp++) {
+                sA = (sA + 0x190) & 0xfff;
+                sB = (sB - 0x385) & 0xfff;
+                sC = (sC + 0x58D) & 0xfff;
+                const int32_t v1 = g_sinTable[((sA << 2) + (sB << 1) + sC * 3) & 0xfff] / 2048;
+                sD = (sD - 0x4B) & 0xfff;
+                sE = (sE + 0x1EA) & 0xfff;
+                const int32_t v2 = g_sinTable[((sE << 2) + sD) & 0xfff] / 2048;
+                const int idx = (f + 1) * 4 + sp + 1;
+                ny[idx] = (int16_t)((v1 * amp) >> 8); /* x displacement (the game's noiseY) */
+                nx[idx] = (int16_t)((v2 * amp) >> 8); /* y displacement (noiseX) */
+            }
+        }
+
+        GFX_BEGIN = 1;
+        for (int j = 0; j < WATER_ROWS; j++) {
+            /* row j of WATER_ROWS covers the game's rows 8 j / n .. 8 (j + 1) / n */
+            const int row = 8 * j / WATER_ROWS, rowE = 8 * (j + 1) / WATER_ROWS;
+            const int yT = horizon + row * WATER_ROW_H, yB = horizon + rowE * WATER_ROW_H;
+            if (yB + 4 < 0 || yT - 4 >= 240) continue;
+            const uint32_t cT = waterCol(kWaterArgb[row]), cB = waterCol(kWaterArgb[rowE]);
+            const int rB = rowE < 8 ? rowE : 7;
+            int bx = startX, bandIdx = band0;
+            while (bx - WATER_SUB / 2 <= 320) {
+                const int p = bandIdx >> 1;
+                const int u0 = ((bandIdx & 1) && bandIdx != 6) ? 128 : 0;
+                /* mirrored rows: the horizon row samples the panel's bottom (v 63), row 7 its top (v 1) */
+                const int vT = p * 64 + 64 - 8 * row - (row == 0), vB = p * 64 + 64 - 8 * rowE + (rowE == 8);
+                const int subs = bandIdx == 6 ? 4 : 8;
+                for (int sub = 0; sub < subs; sub++) {
+                    const int iL = 1 + row * 4 + (sub & 3), iR = 1 + row * 4 + ((sub + 1) & 3);
+                    const int jL = 1 + rB * 4 + (sub & 3), jR = 1 + rB * 4 + ((sub + 1) & 3);
+                    const int xL = bx + sub * WATER_SUB, xR = xL + WATER_SUB;
+                    const int xTL = xL + ny[iL], xTR = xR + ny[iR], xBL = xL + ny[jL], xBR = xR + ny[jR];
+                    if (xTL > 320 && xBR > 320) continue;
+                    if (xTR < 0 && xBL < 0) continue;
+                    const int uL = u0 + sub * 16, uR = uL + 15 + 1;
+                    GFX_COLOR = cT;
+                    skyVtx(xTL, yT + nx[iL], uL, vT + 1);
+                    skyVtx(xTR, yT + nx[iR], uR, vT + 1);
+                    GFX_COLOR = cB;
+                    skyVtx(xBR, yB + nx[jR], uR, vB);
+                    skyVtx(xBL, yB + nx[jL], uL, vB);
+                }
+                bx += bandIdx == 6 ? SKY_BAND / 2 : SKY_BAND;
+                bandIdx = bandIdx == 6 ? 0 : bandIdx + 1;
+            }
+        }
+        GFX_END = 0;
     }
-    GFX_END = 0;
+
+    if (strips) {
+        GFX_BEGIN = 1;
+        GFX_COLOR = 0x7FFF; /* white: the texel as it is */
+        int bx = startX, bandIdx = band0;
+        while (bx <= 320) {
+            const int wdt = bandIdx == 6 ? SKY_BAND / 2 : SKY_BAND;
+            if (bx + wdt > 0) {
+                const int p = bandIdx >> 1;
+                const int u0 = ((bandIdx & 1) && bandIdx != 6) ? 128 : 0, u1 = u0 + (bandIdx == 6 ? 63 : 127) + 1;
+                const int v0 = p * 64 + 1, v1 = p * 64 + 63 + 1;
+                skyVtx(bx, top, u0, v0);
+                skyVtx(bx + wdt, top, u1, v0);
+                skyVtx(bx + wdt, horizon, u1, v1);
+                skyVtx(bx, horizon, u0, v1);
+            }
+            bx += wdt;
+            bandIdx = bandIdx == 6 ? 0 : bandIdx + 1;
+        }
+        GFX_END = 0;
+    }
+
+    if (water) {
+        /* the fill under the rows: texel (0, 0) with the gradient's last entry, as a plain colour (no texture) */
+        const uint16_t c = sk->clut[sk->texel0];
+        const int tr = (c & 31) << 3, tg = ((c >> 5) & 31) << 3, tb = ((c >> 10) & 31) << 3;
+        int fr = tr + 0xBF - 128, fg = tg + 0xDF - 128, fb = tb + 0xFF - 128;
+        fr = fr < 0 ? 0 : fr > 255 ? 255 : fr; fg = fg < 0 ? 0 : fg > 255 ? 255 : fg; fb = fb < 0 ? 0 : fb > 255 ? 255 : fb;
+        const uint32_t fill = (uint32_t)(fr >> 3) | ((uint32_t)(fg >> 3) << 5) | ((uint32_t)(fb >> 3) << 10);
+        int fillTop = horizon + 8 * WATER_ROW_H;
+        int mn = nx[29];
+        for (int k = 30; k <= 32; k++) mn = nx[k] < mn ? nx[k] : mn;
+        fillTop += mn;
+        if (fillTop < 240) {
+            if (fillTop < 0) fillTop = 0;
+            GFX_TEX_FORMAT = 0; /* untextured */
+            s_lastTex = 0;
+            GFX_BEGIN = 1;
+            skyFlat(0, fillTop, fill);
+            skyFlat(320, fillTop, fill);
+            skyFlat(320, 240, fill);
+            skyFlat(0, 240, fill);
+            GFX_END = 0;
+        }
+    }
 }
 
 
