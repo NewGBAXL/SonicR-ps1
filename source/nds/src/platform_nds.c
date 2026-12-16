@@ -31,6 +31,7 @@
 #include "pad_bits.h"
 #include "sonicr_types.h"
 #include "sonicr_globals.h"
+#include "nds_gx.h"
 extern int g_raceElapsedSec; /* globals_extra.c: seconds since the race timer base */
 #include "game/sr_console.h"
 
@@ -85,11 +86,14 @@ void platform_frame(uint32_t frameStartMs)
         /* rows 21-23, 32 columns: save/restore the cursor so the log keeps its place. Row 21 is the game's own state:
          * the course, Sonic's world position, laps done and placing; it stays at 0 until a race has started. */
         const Player *p = g_playerBase;
-        iprintf("\x1b[s\x1b[21;0Htrk %d x%d z%d     "
+        iprintf("\x1b[s\x1b[19;0Hgx part%d face%d skip%d   "
+                "\x1b[20;0Hram pol%d vtx%d tex%dK   ",
+                g_ndsGx.parts, g_ndsGx.faces, g_ndsGx.skipped, g_ndsGx.polyRam, g_ndsGx.vtxRam, g_ndsGx.texKb);
+        iprintf("\x1b[21;0Htrk %d x%d z%d     "
                 "\x1b[22;0Hlap %d pos %d t%ds      "
-                "\x1b[23;0Hframe %u        \x1b[u",
+                "\x1b[23;0Hframe %u pg%d pal%d     \x1b[u",
                 g_trackId, p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0,
-                p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0, g_raceElapsedSec, s_frames);
+                p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0, g_raceElapsedSec, s_frames, g_ndsGx.pages, g_ndsGx.pals);
     }
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
@@ -237,10 +241,10 @@ void sr_consoleStop(const char *message)
     for (;;) swiWaitForVBlank();
 }
 
-/* The packs' texels go to texture VRAM once the GX backend exists (phase N1a). */
+/* The packs' texels: kept in a shadow of the PlayStation's VRAM, converted to DS textures at the course bind (tex_nds.c). */
 void sr_consoleVramUpload(const void *data, int x, int y, int w, int h)
 {
-    (void)data; (void)x; (void)y; (void)w; (void)h;
+    ndsVramStore(data, x, y, w, h);
 }
 
 /* ---------------------------------------------------------------------
@@ -316,8 +320,17 @@ int main(void)
     STAGE_HALT(8);
     videoSetModeSub(MODE_0_2D);
     STAGE_HALT(9);
-    consoleDemoInit(); /* text on the sub screen: boot stages, and the stop screen */
+#ifdef __BLOCKSDS__
+    /* text on the sub screen: boot stages, and the stop screen. Bank H (32 KiB) holds it, so that banks A-E can be
+     * the 3D engine's texture and palette memory (consoleDemoInit takes bank C) */
+    vramSetBankH(VRAM_H_SUB_BG);
+    static PrintConsole s_console;
+    consoleInit(&s_console, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0, false, true);
+#else
+    consoleDemoInit();
+#endif
     STAGE_HALT(10);
+    ndsGxInit();
 #ifdef __BLOCKSDS__
     consoleDebugInit(DebugDevice_CONSOLE); /* the game's stderr messages go to this screen */
 #endif

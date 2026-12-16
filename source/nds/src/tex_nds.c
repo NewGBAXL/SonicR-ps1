@@ -1,0 +1,169 @@
+/**
+ * tex_nds.c — PlayStation VRAM uploads kept in a shadow, then turned into DS textures and palettes (phase N1a).
+ *
+ * The course loader (game/sr_course.c) uploads halfword rectangles to PlayStation VRAM addresses through
+ * sr_consoleVramUpload. The DS has no such VRAM, so the rectangles that matter are copied into a shadow: the texture
+ * region (x 320..1023, all 512 rows) and the two CLUT strips (rows 240..255 and 496..511 of x 0..319).
+ *
+ * A texture page of the PlayStation is 64 halfwords wide (4-bit: 256 texels) or 128 (8-bit: 256 texels) and 256 rows
+ * tall. Its bytes are already in the DS's order (4-bit: low nibble is the left texel; 8-bit: one byte a texel), so a
+ * page is copied row by row into a 256 x 256 DS texture of 16 or 256 colours. A CLUT (16 or 256 halfwords of 15-bit
+ * colour, the same bit order as the DS's) is copied into texture palette memory (bank E). Index 0 is transparent
+ * (the pack's colour key), which the DS does with the "colour 0 transparent" flag.
+ *
+ * ndsTexBind walks the course's TREF table once, so only the pages and palettes the course uses are converted.
+ */
+#include <nds.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "pack_core.h"
+#ifndef static_assert /* gen/srpack.h checks its record sizes (as pack_core.c does) */
+#define static_assert _Static_assert
+#endif
+#include "gen/srpack.h"
+#include "nds_gx.h"
+
+#define SH_X0   320
+#define SH_W    704
+#define SH_H    512
+#define MAX_TREF 8192
+
+static uint16_t s_vram[SH_H][SH_W];      /* PlayStation VRAM x 320..1023 */
+static uint16_t s_clut[32][320];         /* rows 240..255 -> 0..15, rows 496..511 -> 16..31 */
+
+static NdsTexSlot s_slot[MAX_TREF];
+static unsigned s_nslot;
+static int32_t s_pageOff[128];           /* by (tpage & 31) | depth << 5: byte offset in texture VRAM, -1 none */
+static uint16_t s_palOff[32768];         /* by CLUT word: palette byte offset / 16, 0xFFFF none */
+
+void ndsVramStore(const void *data, int x, int y, int w, int h)
+{
+    const uint16_t *src = (const uint16_t *)data;
+    for (int r = 0; r < h; r++) {
+        int yy = y + r;
+        if (yy < 0 || yy >= SH_H) continue;
+        const uint16_t *row = src + (size_t)r * (unsigned)w;
+        int a = x < SH_X0 ? SH_X0 : x;
+        int b = x + w > SH_X0 + SH_W ? SH_X0 + SH_W : x + w;
+        if (a < b) memcpy(&s_vram[yy][a - SH_X0], row + (a - x), (size_t)(b - a) * 2);
+        if (x < 320) {
+            int crow = (yy >= 240 && yy < 256) ? yy - 240 : (yy >= 496) ? 16 + yy - 496 : -1;
+            if (crow >= 0) {
+                int e = x + w > 320 ? 320 : x + w;
+                int s = x < 0 ? 0 : x;
+                if (s < e) memcpy(&s_clut[crow][s], row + (s - x), (size_t)(e - s) * 2);
+            }
+        }
+    }
+}
+
+/* the shadow row at (x, y) and how many halfwords it holds from there, or NULL */
+static const uint16_t *shadowAt(int x, int y, int *room)
+{
+    if (y < 0 || y >= SH_H || x < 0 || x >= 1024) return 0;
+    if (x >= SH_X0) { *room = 1024 - x; return &s_vram[y][x - SH_X0]; }
+    int crow = (y >= 240 && y < 256) ? y - 240 : (y >= 496) ? 16 + y - 496 : -1;
+    if (crow < 0) return 0;
+    *room = 320 - x;
+    return &s_clut[crow][x];
+}
+
+#define TEXTURE_BYTES (512 * 1024)
+
+static uint32_t s_texTop, s_palTop;
+
+static int allocPage(unsigned tpage)
+{
+    unsigned depth = (tpage >> 7) & 3;
+    unsigned key = (tpage & 31) | (depth << 5);
+    if (depth > 1) return -1;
+    if (s_pageOff[key] != -2) return s_pageOff[key];       /* -2 = not looked at yet */
+    unsigned wide = depth ? 128 : 64;                       /* halfwords a row */
+    unsigned size = wide * 2 * 256;
+    int x0 = (int)(tpage & 15) * 64, y0 = (int)((tpage >> 4) & 1) * 256;
+    if (x0 < SH_X0 || x0 + (int)wide > 1024 || s_texTop + size > TEXTURE_BYTES) {
+        s_pageOff[key] = -1;
+        g_ndsGx.texFail++;
+        return -1;
+    }
+    uint8_t *dst = (uint8_t *)VRAM_A + s_texTop;
+    for (int y = 0; y < 256; y++) {
+        int room = 0;
+        const uint16_t *s = shadowAt(x0, y0 + y, &room);
+        if (s && room >= (int)wide) memcpy(dst + y * wide * 2, s, wide * 2);
+        else memset(dst + y * wide * 2, 0, wide * 2);
+    }
+    s_pageOff[key] = (int32_t)s_texTop;
+    s_texTop += size;
+    g_ndsGx.pages++;
+    return s_pageOff[key];
+}
+
+static int allocPalette(unsigned clut, unsigned depth)
+{
+    if (s_palOff[clut] != 0xFFFE) return s_palOff[clut] == 0xFFFF ? -1 : (int)s_palOff[clut] * 16;
+    unsigned n = depth ? 256 : 16;
+    unsigned align = depth ? 512 : 32;
+    uint32_t top = (s_palTop + align - 1) & ~(align - 1);
+    if (top + n * 2 > 64 * 1024) { s_palOff[clut] = 0xFFFF; return -1; }
+    int x = (int)(clut & 63) * 16, y = (int)(clut >> 6);
+    int room = 0;
+    const uint16_t *s = shadowAt(x, y, &room);
+    uint16_t *dst = (uint16_t *)((uint8_t *)VRAM_E + top);
+    for (unsigned i = 0; i < n; i++) dst[i] = (s && (int)i < room) ? (uint16_t)(s[i] & 0x7FFF) : 0;
+    s_palOff[clut] = (uint16_t)(top / 16);
+    s_palTop = top + n * 2;
+    g_ndsGx.pals++;
+    return (int)top;
+}
+
+int ndsTexBind(const uint8_t *pack)
+{
+    uint32_t size = 0;
+    const struct SrCourseInfo *info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
+    const struct SrTexRef *tref = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('T', 'R', 'E', 'F'), &size);
+    if (!info || !tref) return 0;
+    unsigned n = info->ntref;
+    if (n > MAX_TREF) n = MAX_TREF;
+
+    for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
+    for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
+    s_texTop = s_palTop = 0;
+    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = 0;
+
+    /* the banks are written as plain memory, then handed to the 3D engine */
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    vramSetBankE(VRAM_E_LCD);
+
+    for (unsigned i = 0; i < n; i++) {
+        const struct SrTexRef *t = &tref[i];
+        unsigned depth = (t->tpage >> 7) & 3;
+        s_slot[i].tex = 0;
+        s_slot[i].pal = 0;
+        int page = allocPage(t->tpage);
+        int pal = depth <= 1 ? allocPalette(t->clut, depth) : -1;
+        if (page < 0 || pal < 0) continue;
+        /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4, colour 0 transparent */
+        s_slot[i].tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (1u << 29);
+        s_slot[i].pal = (uint16_t)(pal >> 4);
+    }
+    s_nslot = n;
+    g_ndsGx.texKb = (int)(s_texTop >> 10);
+
+    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankB(VRAM_B_TEXTURE);
+    vramSetBankC(VRAM_C_TEXTURE);
+    vramSetBankD(VRAM_D_TEXTURE);
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    return (int)n;
+}
+
+const NdsTexSlot *ndsTexSlots(unsigned *count)
+{
+    if (count) *count = s_nslot;
+    return s_slot;
+}

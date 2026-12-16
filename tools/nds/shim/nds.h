@@ -35,4 +35,47 @@ void scanKeys(void);
 uint32_t keysHeld(void);
 void consoleDemoInit(void);
 int iprintf(const char *fmt, ...);
+
+/* ---- 3D (tex_nds.c, world_nds.c) ---- */
+extern volatile uint32_t nds_shim_gfx[16];
+#define GFX_COLOR            nds_shim_gfx[0]
+#define GFX_TEX_COORD        nds_shim_gfx[1]
+#define GFX_VERTEX16         nds_shim_gfx[2]
+#define GFX_TEX_FORMAT       nds_shim_gfx[3]
+#define GFX_PAL_FORMAT       nds_shim_gfx[4]
+#define GFX_POLY_FORMAT      nds_shim_gfx[5]
+#define GFX_BEGIN            nds_shim_gfx[6]
+#define GFX_END              nds_shim_gfx[7]
+#define MATRIX_CONTROL       nds_shim_gfx[8]
+#define MATRIX_LOAD4x4       nds_shim_gfx[9]
+#define MATRIX_LOAD4x3       nds_shim_gfx[10]
+#define GFX_POLYGON_RAM_USAGE nds_shim_gfx[11]
+#define GFX_VERTEX_RAM_USAGE  nds_shim_gfx[12]
+#define GL_PROJECTION 0
+#define GL_MODELVIEW  2
+#define GL_TEXTURE_2D (1 << 0)
+#define GL_ALPHA_TEST (1 << 2)
+#define GL_MAX_DEPTH  0x7FFF
+#define POLY_CULL_NONE (3 << 6)
+static inline uint32_t POLY_ALPHA(uint32_t n) { return n << 16; }
+static inline uint32_t POLY_ID(uint32_t n) { return n << 24; }
+enum { VRAM_A_LCD, VRAM_A_TEXTURE, VRAM_B_LCD, VRAM_B_TEXTURE, VRAM_C_LCD, VRAM_C_TEXTURE, VRAM_D_LCD, VRAM_D_TEXTURE,
+       VRAM_E_LCD, VRAM_E_TEX_PALETTE, VRAM_H_SUB_BG };
+extern uint16_t nds_shim_vram[4];
+#define VRAM_A ((uint16_t *)nds_shim_vram)
+#define VRAM_E ((uint16_t *)nds_shim_vram)
+void vramSetBankA(int); void vramSetBankB(int); void vramSetBankC(int); void vramSetBankD(int);
+void vramSetBankE(int); void vramSetBankH(int);
+int glInit(void);
+void glEnable(int bits);
+void glAlphaFunc(int v);
+void glClearColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+void glClearPolyID(uint8_t id);
+void glClearDepth(int d);
+void glViewport(uint8_t x1, uint8_t y1, uint8_t x2, uint8_t y2);
+void glFlush(uint32_t mode);
+typedef struct { int dummy; } PrintConsole;
+enum { BgType_Text4bpp = 0 };
+enum { BgSize_T_256x256 = 0 };
+void consoleInit(PrintConsole *c, int layer, int type, int size, int mapBase, int tileBase, bool main, bool gfx);
 #endif

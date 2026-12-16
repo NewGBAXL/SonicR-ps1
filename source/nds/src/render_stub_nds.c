@@ -52,8 +52,6 @@ void sr_irisQuad(int x0, int y0, int x1, int y1, int x2, int y2, int x3, int y3)
     (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3;
 }
 
-/* ---- the frame's end (twin/null_hud_full.c calls it after the logic step) ---- */
-void sr_consoleFrameReady(void) {}
 
 /* ---- front end and pages (game/front.h, game/hud.c) ---- */
 void sr_frontRaceLoad(void) {}
