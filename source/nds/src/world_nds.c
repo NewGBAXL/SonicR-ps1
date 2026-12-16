@@ -29,6 +29,7 @@
 #include "gen/srpack.h"
 #include "nds_gx.h"
 #include "game/racers.h"
+#include "game/sr_console.h"
 #include "sonicr_globals.h"
 
 extern int g_camIntX, g_camIntY, g_camIntZ;
@@ -291,6 +292,92 @@ typedef struct {
     uint16_t idx;
 } Cand;
 
+/* ---- the sky: the game's 2D backdrop (World::drawBackdrop in render/world.cpp) -------------------------------- */
+
+#define SKY_PAN_W 1664 /* g_parallaxWidth: 6.5 strips of 256 */
+#define SKY_BAND  256
+#define SKY_H     128
+static const uint8_t kPanMult[6] = {0, 0x60, 0x46, 0x6F, 0x66, 0x4D};
+
+/* heading of the view in 4096ths of a turn from (cos h, sin h) in 4.12: the angle whose table sine matches */
+static int32_t heading(int32_t c, int32_t s)
+{
+    const int32_t ac = c < 0 ? -c : c, as = s < 0 ? -s : s;
+    int32_t a;
+    {
+        const int32_t v = as <= ac ? as : ac;
+        int lo = 0, hi = 1024;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) >> 1;
+            if (((int32_t)g_sinTable[mid] >> 2) <= v) lo = mid;
+            else hi = mid - 1;
+        }
+        a = as <= ac ? lo : 1024 - lo;
+    }
+    if (c >= 0) return s >= 0 ? a : (4096 - a) & 4095;
+    return s >= 0 ? 2048 - a : 2048 + a;
+}
+
+/* a point of the PlayStation's 320 x 240 screen as GX clip coordinates (1.3.12) under an identity projection */
+static inline int skyX(int x) { return x * 128 / 5 - 4096; }
+static inline int skyY(int y) { return 4096 - y * 512 / 15; }
+
+static inline void skyVtx(int x, int y, int u, int v)
+{
+    GFX_TEX_COORD = (uint32_t)((u << 4) & 0xFFFF) | ((uint32_t)(v << 4) << 16);
+    GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(y) << 16) | (uint16_t)skyX(x);
+    GFX_VERTEX16 = 0x0FFF; /* the far end of the depth range: everything else is in front */
+}
+
+/* The background: the sky colour is the clear colour; the panorama strips sit above the horizon, scrolled by the
+ * heading. The water's reflection under the horizon is not drawn yet. Run before the 3D projection is loaded. */
+static void drawSky(const int16_t m[9])
+{
+    const struct SrSkyStats *sk = sr_courseSky();
+    if (!sk || !sk->valid) return;
+    {
+        const uint16_t c = sk->clut[sk->texel0];
+        glClearColor((uint8_t)(c & 31), (uint8_t)((c >> 5) & 31), (uint8_t)((c >> 10) & 31), 31);
+    }
+    const NdsTexSlot *ts = ndsSkyTex();
+    if (!ts->tex || m[4] <= 0) return;
+    int32_t horizon = 120 + (256 * m[7]) / m[4];
+    if (s_info->course == 5) horizon += 64;
+    const int top = horizon - SKY_H;
+    if (horizon < -400 || top > 640 || horizon > 900 || top < -900) return; /* beyond the GX vertex range, or off screen */
+    const int32_t h = heading(m[0], m[2]);
+    int32_t scroll = (SKY_PAN_W - 1) - ((h * SKY_PAN_W) >> 12) + (SKY_PAN_W * kPanMult[s_info->course % 6]) / 256;
+    while (scroll >= SKY_PAN_W) scroll -= SKY_PAN_W;
+    while (scroll < 0) scroll += SKY_PAN_W;
+
+    MATRIX_CONTROL = GL_PROJECTION;
+    MATRIX_IDENTITY = 0;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_IDENTITY = 0;
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(3);
+    s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    bindTex(ts);
+    GFX_BEGIN = 1;
+    GFX_COLOR = 0x7FFF; /* white: the texel as it is */
+    int bx = -(scroll & 255), bandIdx = scroll >> 8;
+    while (bx <= 320) {
+        const int wdt = bandIdx == 6 ? SKY_BAND / 2 : SKY_BAND;
+        if (bx + wdt > 0) {
+            const int p = bandIdx >> 1;
+            const int u0 = ((bandIdx & 1) && bandIdx != 6) ? 128 : 0, u1 = u0 + (bandIdx == 6 ? 63 : 127) + 1;
+            const int v0 = p * 64 + 1, v1 = p * 64 + 63 + 1;
+            skyVtx(bx, top, u0, v0);
+            skyVtx(bx + wdt, top, u1, v0);
+            skyVtx(bx + wdt, horizon, u1, v1);
+            skyVtx(bx, horizon, u0, v1);
+        }
+        bx += wdt;
+        bandIdx = bandIdx == 6 ? 0 : bandIdx + 1;
+    }
+    GFX_END = 0;
+}
+
+
 void ndsWorldDraw(void)
 {
     uint32_t gen = 0;
@@ -347,6 +434,8 @@ void ndsWorldDraw(void)
             cand[k].idx = (uint16_t)i;
         }
     }
+
+    drawSky(m);
 
     /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped */
     loadProjection(far + far / 2);

@@ -23,6 +23,7 @@
 #endif
 #include "gen/srpack.h"
 #include "nds_gx.h"
+#include "game/sr_console.h"
 
 #define SH_X0   320
 #define SH_W    704
@@ -119,6 +120,7 @@ static int allocPalette(unsigned clut, unsigned depth)
 }
 
 static NdsTexSlot s_racerTex[2];
+static NdsTexSlot s_skyTex;
 
 /* one texture reference as the DS's two words (tex = 0 when the page or palette did not fit) */
 static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
@@ -166,6 +168,11 @@ int ndsTexBind(const uint8_t *pack)
      * CLUT (0, 510)), uploaded with the shared set */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
+    /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
+    s_skyTex.tex = 0;
+    const struct SrSkyStats *sk = sr_courseSky();
+    if (sk && sk->valid)
+        makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
     s_nslot = n;
     g_ndsGx.texKb = (int)(s_texTop >> 10);
 
@@ -184,3 +191,5 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
 }
 
 const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }
+
+const NdsTexSlot *ndsSkyTex(void) { return &s_skyTex; }

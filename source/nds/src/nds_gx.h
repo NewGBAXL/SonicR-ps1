@@ -37,6 +37,7 @@ void ndsWorldDraw(void);     /* one race frame, from the game's camera; ends wit
 void ndsVramStore(const void *data, int x, int y, int w, int h);   /* the PS1 VRAM upload, kept in a shadow */
 int ndsTexBind(const uint8_t *pack);                               /* convert the pages / palettes the course's TREF uses */
 const NdsTexSlot *ndsTexSlots(unsigned *count);
+const NdsTexSlot *ndsSkyTex(void);                                  /* the sky panorama page (tex 0 = none) */
 const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers' shared pages 0 / 1 */
 
 #endif
