@@ -33,6 +33,14 @@ def find(src, n):
 
 def via_ffmpeg(path):
     exe = shutil.which("ffmpeg")
+    if not exe:  # the MSYS2 shell's PATH does not include the MinGW folders where pacman puts it
+        for d in ("/mingw64/bin", "/ucrt64/bin", "/clang64/bin", "C:/msys64/mingw64/bin", "C:/msys64/ucrt64/bin"):
+            for name in ("ffmpeg.exe", "ffmpeg"):
+                if os.path.exists(os.path.join(d, name)):
+                    exe = os.path.join(d, name)
+                    break
+            if exe:
+                break
     if not exe:
         return None
     pre = ["-f", "s16le", "-ar", "44100", "-ac", "2"] if path.lower().endswith(".son") else []
