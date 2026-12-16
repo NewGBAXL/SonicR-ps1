@@ -29,6 +29,7 @@
 #include "gen/srpack.h"
 #include "nds_gx.h"
 #include "game/racers.h"
+#include "sonicr_globals.h"
 
 extern int g_camIntX, g_camIntY, g_camIntZ;
 extern int g_viewMtx[16];
@@ -46,7 +47,7 @@ NdsGxStats g_ndsGx;
 #endif
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
-#define MAX_PARTS     1024
+#define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
 static uint32_t s_gen = 0xFFFFFFFFu;
 static const struct SrCourseInfo *s_info;
@@ -54,6 +55,10 @@ static const struct SrPart *s_parts;
 static const struct SrVertex *s_pv;
 static const struct SrStripFace *s_pf;
 static const struct SrTexRef *s_tref;
+static const struct SrDeco *s_decos;
+static const struct SrVertex *s_dv;
+static const struct SrDecoFace *s_df;
+static const struct SrDecoCluster *s_dcl;
 
 void ndsGxInit(void)
 {
@@ -79,6 +84,10 @@ static void bindCourse(const uint8_t *pack)
     s_pv = (const struct SrVertex *)sr_packSection(pack, SRPK_ID('P', 'V', 'T', 'X'), &size);
     s_pf = (const struct SrStripFace *)sr_packSection(pack, SRPK_ID('P', 'F', 'A', 'C'), &size);
     s_tref = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('T', 'R', 'E', 'F'), &size);
+    s_decos = (const struct SrDeco *)sr_packSection(pack, SRPK_ID('D', 'E', 'C', 'O'), &size);
+    s_dv = (const struct SrVertex *)sr_packSection(pack, SRPK_ID('D', 'V', 'T', 'X'), &size);
+    s_df = (const struct SrDecoFace *)sr_packSection(pack, SRPK_ID('D', 'F', 'A', 'C'), &size);
+    s_dcl = (const struct SrDecoCluster *)sr_packSection(pack, SRPK_ID('D', 'C', 'L', 'U'), &size);
     swiWaitForVBlank(); /* nothing of the last frame still reads the texture banks */
     swiWaitForVBlank();
     ndsTexBind(pack);
@@ -110,26 +119,49 @@ static void loadProjection(int32_t far)
     MATRIX_LOAD4x4 = 0;
 }
 
-/* the game's view rows (cx, cy, cz in world units from a vertex in world units) as a GX 4x3 matrix; columns first */
-static void loadView(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz)
+/* A model-view matrix as a GX 4x3, columns first. `rm` = the rotation rows (cx, cy, cz in terms of the model's
+ * vertex x, y, z; 4.12), `rv` = the view rows, which turn the model's offset from the camera into view space: the
+ * vertex is at k + local, so view = rm * local + rv * (k - camera). For the track k is 0 and rm = rv. */
+static void loadMat(const int32_t rm[9], const int32_t rv[9], int32_t dx, int32_t dy, int32_t dz)
 {
-    int64_t tx = -((int64_t)m[0] * cx + (int64_t)m[1] * cy + (int64_t)m[2] * cz) >> VIEW_SHIFT;
-    int64_t ty = -((int64_t)m[3] * cx + (int64_t)m[4] * cy + (int64_t)m[5] * cz) >> VIEW_SHIFT;
-    int64_t tz = -((int64_t)m[6] * cx + (int64_t)m[7] * cy + (int64_t)m[8] * cz) >> VIEW_SHIFT;
+    int64_t tx = ((int64_t)rv[0] * dx + (int64_t)rv[1] * dy + (int64_t)rv[2] * dz) >> VIEW_SHIFT;
+    int64_t ty = ((int64_t)rv[3] * dx + (int64_t)rv[4] * dy + (int64_t)rv[5] * dz) >> VIEW_SHIFT;
+    int64_t tz = ((int64_t)rv[6] * dx + (int64_t)rv[7] * dy + (int64_t)rv[8] * dz) >> VIEW_SHIFT;
     const int sh = 12 - VIEW_SHIFT;
     MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_LOAD4x3 = (int32_t)m[0] << sh;   /* x column: what vertex x adds to (cx, cy, cz) */
-    MATRIX_LOAD4x3 = (int32_t)m[3] << sh;
-    MATRIX_LOAD4x3 = (int32_t)m[6] << sh;
-    MATRIX_LOAD4x3 = (int32_t)m[1] << sh;   /* y column */
-    MATRIX_LOAD4x3 = (int32_t)m[4] << sh;
-    MATRIX_LOAD4x3 = (int32_t)m[7] << sh;
-    MATRIX_LOAD4x3 = (int32_t)m[2] << sh;   /* z column */
-    MATRIX_LOAD4x3 = (int32_t)m[5] << sh;
-    MATRIX_LOAD4x3 = (int32_t)m[8] << sh;
-    MATRIX_LOAD4x3 = (int32_t)tx;           /* translation, raw 20.12 */
+    MATRIX_LOAD4x3 = rm[0] << sh;   /* x column: what vertex x adds to (cx, cy, cz) */
+    MATRIX_LOAD4x3 = rm[3] << sh;
+    MATRIX_LOAD4x3 = rm[6] << sh;
+    MATRIX_LOAD4x3 = rm[1] << sh;   /* y column */
+    MATRIX_LOAD4x3 = rm[4] << sh;
+    MATRIX_LOAD4x3 = rm[7] << sh;
+    MATRIX_LOAD4x3 = rm[2] << sh;   /* z column */
+    MATRIX_LOAD4x3 = rm[5] << sh;
+    MATRIX_LOAD4x3 = rm[8] << sh;
+    MATRIX_LOAD4x3 = (int32_t)tx;   /* translation, raw 20.12 */
     MATRIX_LOAD4x3 = (int32_t)ty;
     MATRIX_LOAD4x3 = (int32_t)tz;
+}
+
+/* The game's mode-2 local rotation of a rotating decoration (render_track_sdl.c), composed after the view rows v */
+static void composeEuler(int32_t *out, const int32_t *v, int yaw, int pitch, int roll)
+{
+#define SN(a) ((int32_t)g_sinTable[(a) & 0xFFF] >> 2)
+#define CS(a) ((int32_t)g_cosTable[(a) & 0xFFF] >> 2)
+    const int32_t sinY = SN(yaw), cosY = CS(yaw), cosR = CS(roll), sinR = SN(roll);
+    const int32_t sinP2 = SN(pitch), cosP2 = CS(pitch);
+#undef SN
+#undef CS
+    const int32_t cYsR = (-(cosY * sinR)) >> 12;
+    const int32_t sRsY = (sinR * sinY) >> 12;
+    const int32_t L[9] = {
+        (cosR * cosP2) >> 12, (cYsR * cosP2 + sinY * sinP2) >> 12, (cosY * sinP2 + sRsY * cosP2) >> 12,
+        sinR, (cosY * cosR) >> 12, (-(sinY * cosR)) >> 12,
+        (-(cosR * sinP2)) >> 12, (sinY * cosP2 - cYsR * sinP2) >> 12, (cosP2 * cosY - sinP2 * sRsY) >> 12,
+    };
+    for (unsigned r = 0; r < 3; r++)
+        for (unsigned c = 0; c < 3; c++)
+            out[3 * r + c] = (v[3 * r] * L[c] + v[3 * r + 1] * L[3 + c] + v[3 * r + 2] * L[6 + c]) >> 12;
 }
 
 /* a PlayStation GPU colour (15-bit, 16 of 31 = neutral) as a GX colour (31 = full): doubled and clamped per channel */
@@ -218,6 +250,42 @@ static void drawRacers(int32_t far, int *verts)
     g_ndsGx.racerFaces = faces;
 }
 
+static uint32_t s_lastTex, s_lastPal;
+
+static inline void bindTex(const NdsTexSlot *t)
+{
+    if (t->tex != s_lastTex) { GFX_TEX_FORMAT = t->tex; s_lastTex = t->tex; }
+    if (t->pal != s_lastPal) { GFX_PAL_FORMAT = t->pal; s_lastPal = t->pal; }
+}
+
+/* the pack's texels are inclusive: the far corners sit one texel further, on the texel's far edge. n = 3 for a
+ * triangle (slot 3 repeats and is not part of it) */
+static inline void texCorners(const struct SrTexRef *t, int n, int u[4], int w[4])
+{
+    u[0] = t->u0; u[1] = t->u1; u[2] = t->u2; u[3] = t->u3;
+    w[0] = t->v0; w[1] = t->v1; w[2] = t->v2; w[3] = t->v3;
+    int umin = u[0], wmin = w[0];
+    for (int i = 1; i < n; i++) { if (u[i] < umin) umin = u[i]; if (w[i] < wmin) wmin = w[i]; }
+    for (int i = 0; i < n; i++) { u[i] += u[i] > umin; w[i] += w[i] > wmin; }
+}
+
+/* the game's sphere test: behind the eye, past the far distance, off the screen; vz = depth of the centre */
+static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz,
+                                int32_t ox, int32_t oy, int32_t oz, int32_t r, int32_t far, int32_t *vzOut)
+{
+    int32_t dx = ox - cx, dy = oy - cy, dz = oz - cz;
+    int32_t vx = (m[0] * dx + m[1] * dy + m[2] * dz) >> 12;
+    int32_t vy = (m[3] * dx + m[4] * dy + m[5] * dz) >> 12;
+    int32_t vz = (m[6] * dx + m[7] * dy + m[8] * dz) >> 12;
+    if (vz + r < 0 || vz - r > far) return 0;
+    /* off the screen: |x| * 256 > 160 z + 302 r, and the same for y with 120 */
+    int32_t ax = vx < 0 ? -vx : vx, ay = vy < 0 ? -vy : vy;
+    if (ax * 256 - 160 * vz > r * 302) return 0;
+    if (ay * 256 - 120 * vz > r * 302) return 0;
+    *vzOut = vz;
+    return 1;
+}
+
 typedef struct {
     int32_t z;
     uint16_t idx;
@@ -244,24 +312,34 @@ void ndsWorldDraw(void)
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * FAR_PERCENT / 100;
     if (far < 1024) far = 1024;
 
-    /* parts that can be seen, nearest first */
-    static Cand cand[MAX_PARTS];
-    unsigned nc = 0, np = s_info->nparts;
-    if (np > MAX_PARTS) np = MAX_PARTS;
-    for (unsigned i = 0; i < np; i++) {
-        const struct SrPart *p = &s_parts[i];
-        if (p->radius == 0xFFFF || p->fcount == 0) continue;
-        int32_t dx = p->ox - cx, dy = p->oy - cy, dz = p->oz - cz;
-        int32_t vx = (m[0] * dx + m[1] * dy + m[2] * dz) >> 12;
-        int32_t vy = (m[3] * dx + m[4] * dy + m[5] * dz) >> 12;
-        int32_t vz = (m[6] * dx + m[7] * dy + m[8] * dz) >> 12;
-        int32_t r = p->radius;
-        if (vz + r < 0 || vz - r > far) continue;
-        /* off the screen: |x| * 256 > 160 z + 302 r, and the same for y with 120 */
-        int32_t ax = vx < 0 ? -vx : vx, ay = vy < 0 ? -vy : vy;
-        if (ax * 256 - 160 * vz > r * 302) continue;
-        if (ay * 256 - 120 * vz > r * 302) continue;
-        if (nc < MAX_PARTS) {
+    /* parts and decorations that can be seen, nearest first (idx < nparts: a part, else decoration idx - nparts) */
+    static Cand cand[MAX_CAND];
+    unsigned nc = 0;
+    const unsigned np = s_info->nparts, nd = s_decos ? s_info->ndecs : 0;
+    const int *live = (const int *)g_objectStructArray; /* the game's live objects, 17 ints each: parts, then decorations */
+    for (unsigned i = 0; i < np + nd; i++) {
+        int32_t ox, oy, oz, r;
+        if (i < np) {
+            const struct SrPart *p = &s_parts[i];
+            if (p->radius == 0xFFFF || p->fcount == 0) continue;
+            if (live && *(const short *)((const char *)(live + i * 17) + 0x2C) == -1) continue; /* switched off */
+            ox = p->ox, oy = p->oy, oz = p->oz, r = p->radius;
+        } else {
+            const struct SrDeco *d = &s_decos[i - np];
+            if (d->radius == 0xFFFF || (d->flags & 2)) continue; /* flags bit 1: drawn from GRDF by the objects */
+            const int *go = live ? live + i * 17 : 0;
+            if (go && *(const short *)((const char *)go + 0x2C) == -1) continue; /* taken / switched off */
+            if (d->flags & 1) {
+                if (go) ox = go[8], oy = go[9], oz = go[10];
+                else ox = d->kx, oy = d->ky, oz = d->kz;
+            } else {
+                ox = d->px, oy = d->py, oz = d->pz;
+            }
+            r = d->radius;
+        }
+        int32_t vz;
+        if (!sphereVisible(m, cx, cy, cz, ox, oy, oz, r, far, &vz)) continue;
+        if (nc < MAX_CAND) {
             /* insertion sort by depth, nearest first */
             unsigned k = nc++;
             while (k > 0 && cand[k - 1].z > vz) { cand[k] = cand[k - 1]; k--; }
@@ -270,59 +348,106 @@ void ndsWorldDraw(void)
         }
     }
 
-    /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped (a polygon
-     * rendered across the far plane without clipping warped over the whole screen on hardware-like emulation) */
+    /* The far plane sits half as far again as the cull distance, and polygons that cross it are dropped */
     loadProjection(far + far / 2);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     int verts = 0;
     drawRacers(far, &verts);
-    loadView(m, cx, cy, cz);
 
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1);
-    GFX_BEGIN = 1; /* quads */
+    int32_t rv[9];
+    for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
 
     unsigned slotCount = 0;
     const NdsTexSlot *slot = ndsTexSlots(&slotCount);
     int faces = 0, skipped = 0;
-    uint32_t lastTex = 0xFFFFFFFFu, lastPal = 0xFFFFFFFFu;
+    s_lastTex = s_lastPal = 0xFFFFFFFFu;
 
     for (unsigned c = 0; c < nc; c++) {
-        const struct SrPart *p = &s_parts[cand[c].idx];
-        const struct SrVertex *v = &s_pv[p->vfirst];
-        const struct SrStripFace *f = &s_pf[p->ffirst];
-        for (unsigned k = 0; k < p->fcount; k++, f++) {
-            if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); break; }
-            unsigned ti = f->tref;
-            if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
-            const struct SrTexRef *t = &s_tref[ti];
-            const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
-            if (slot[ti].tex != lastTex) { GFX_TEX_FORMAT = slot[ti].tex; lastTex = slot[ti].tex; }
-            if (slot[ti].pal != lastPal) { GFX_PAL_FORMAT = slot[ti].pal; lastPal = slot[ti].pal; }
-
-            /* the pack's texels are inclusive: the far corners sit one texel further, on the texel's far edge */
-            int u0 = t->u0, u1 = t->u1, u2 = t->u2, u3 = t->u3;
-            int w0 = t->v0, w1 = t->v1, w2 = t->v2, w3 = t->v3;
-            int umin = u0 < u1 ? u0 : u1; if (u2 < umin) umin = u2; if (u3 < umin) umin = u3;
-            int wmin = w0 < w1 ? w0 : w1; if (w2 < wmin) wmin = w2; if (w3 < wmin) wmin = w3;
-            u0 += u0 > umin; u1 += u1 > umin; u2 += u2 > umin; u3 += u3 > umin;
-            w0 += w0 > wmin; w1 += w1 > wmin; w2 += w2 > wmin; w3 += w3 > wmin;
-
-            uint32_t c0, c1, c2, c3;
-            if (f->flags & 0x80) {
-                c0 = c1 = c2 = c3 = gxColour(f->flat);
-            } else {
-                c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
-                c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
+        const unsigned idx = cand[c].idx;
+        if (idx < np) {
+            const struct SrPart *p = &s_parts[idx];
+            const struct SrVertex *v = &s_pv[p->vfirst];
+            const struct SrStripFace *f = &s_pf[p->ffirst];
+            loadMat(rv, rv, -cx, -cy, -cz);
+            GFX_BEGIN = 1; /* quads */
+            for (unsigned k = 0; k < p->fcount; k++, f++) {
+                if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); break; }
+                unsigned ti = f->tref;
+                if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
+                bindTex(&slot[ti]);
+                int u[4], w[4];
+                texCorners(&s_tref[ti], 4, u, w);
+                uint32_t c0, c1, c2, c3;
+                if (f->flags & 0x80) {
+                    c0 = c1 = c2 = c3 = gxColour(f->flat);
+                } else {
+                    c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
+                    c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
+                }
+                vtx(q0, c0, u[0], w[0]);
+                vtx(q1, c1, u[1], w[1]);
+                vtx(q2, c2, u[2], w[2]);
+                vtx(q3, c3, u[3], w[3]);
+                verts += 4;
+                faces++;
             }
-            vtx(q0, c0, u0, w0);
-            vtx(q1, c1, u1, w1);
-            vtx(q2, c2, u2, w2);
-            vtx(q3, c3, u3, w3);
-            verts += 4;
-            faces++;
+            GFX_END = 0;
+        } else {
+            const unsigned di = idx - np;
+            const struct SrDeco *d = &s_decos[di];
+            int32_t kx = d->kx, ky = d->ky, kz = d->kz;
+            int rx = d->rx, ry = d->ry, rz = d->rz;
+            const int rotating = d->flags & 1;
+            if (live && rotating) {
+                const char *go = (const char *)(live + idx * 17);
+                rx = *(const short *)(go + 0x18), ry = *(const short *)(go + 0x1A), rz = *(const short *)(go + 0x1C);
+                kx = ((const int *)go)[8], ky = ((const int *)go)[9], kz = ((const int *)go)[10];
+            }
+            int32_t rm[9];
+            if (rotating) composeEuler(rm, rv, rx, ry, rz);
+            else memcpy(rm, rv, sizeof(rm));
+            loadMat(rm, rv, kx - cx, ky - cy, kz - cz);
+            const struct SrVertex *dv = &s_dv[d->vfirst];
+            /* a large static decoration is cut into pieces, each culled on its own; its faces index the whole */
+            unsigned npieces = d->ccount && s_dcl ? d->ccount : 1;
+            for (unsigned pc = 0; pc < npieces; pc++) {
+                const struct SrDecoFace *df = &s_df[d->ffirst];
+                unsigned nf = (unsigned)d->ntris + d->nquads;
+                if (d->ccount && s_dcl) {
+                    const struct SrDecoCluster *cl = &s_dcl[d->cfirst + pc];
+                    int32_t vz;
+                    if (!sphereVisible(m, cx, cy, cz, kx + cl->cx, ky + cl->cy, kz + cl->cz, cl->radius, far, &vz)) continue;
+                    df += cl->ffirst;
+                    nf = cl->nfaces;
+                }
+                for (int quad = 0; quad < 2; quad++) {
+                    GFX_BEGIN = quad ? 1 : 0;
+                    const struct SrDecoFace *f = df;
+                    for (unsigned k = 0; k < nf; k++, f++) {
+                        if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
+                        if (verts + 4 > VERTEX_BUDGET) { skipped++; continue; }
+                        unsigned ti = f->tref;
+                        if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                        const unsigned hi = f->hi;
+                        const unsigned s0 = f->i0 | ((hi & 1u) << 8), s1 = f->i1 | ((hi & 2u) << 7),
+                                       s2 = f->i2 | ((hi & 4u) << 6), s3 = quad ? f->i3 | ((hi & 8u) << 5) : s2;
+                        bindTex(&slot[ti]);
+                        int u[4], w[4];
+                        texCorners(&s_tref[ti], quad ? 4 : 3, u, w);
+                        vtx(&dv[s0], gxColour(dv[s0].rgb & 0x7FFF), u[0], w[0]);
+                        vtx(&dv[s1], gxColour(dv[s1].rgb & 0x7FFF), u[1], w[1]);
+                        vtx(&dv[s2], gxColour(dv[s2].rgb & 0x7FFF), u[2], w[2]);
+                        if (quad) vtx(&dv[s3], gxColour(dv[s3].rgb & 0x7FFF), u[3], w[3]);
+                        verts += quad ? 4 : 3;
+                        faces++;
+                    }
+                    GFX_END = 0;
+                }
+            }
         }
     }
-    GFX_END = 0;
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
