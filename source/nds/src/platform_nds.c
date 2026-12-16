@@ -116,17 +116,54 @@ unsigned char s_keystate[256];
  * with Sonic, the PlayStation test logs' script (tests/ps1/inputs/basic_idle.txt: Start at frame 400, Jump at 500, 580
  * and 720; the race loop begins near frame 752). Real pad input is added on top, so the player takes over from the
  * countdown. Build with -DNDS_NO_AUTOSTART for the normal menus. */
+static int s_course = 1; /* the track chosen on the bottom screen's menu (1-4) */
+
 #ifndef NDS_NO_AUTOSTART
 static unsigned short autoStartBits(void)
 {
-    static const struct { unsigned short first, count, bits; } script[] = {
-        {400, 4, PAD_START}, {500, 4, PAD_JUMP}, {580, 4, PAD_JUMP}, {720, 4, PAD_JUMP}};
-    for (unsigned i = 0; i < sizeof(script) / sizeof(script[0]); i++)
-        if (s_frames >= script[i].first && s_frames < (unsigned)script[i].first + script[i].count) return script[i].bits;
+    /* title -> Grand Prix -> character -> course: Start, Jump, Jump, then the cursor moves right once for each course
+     * after the first (the console's tests/ps1/inputs/race_course2.txt does the same) and Jump confirms */
+    unsigned f = s_frames;
+    if (f >= 400 && f < 404) return PAD_START;
+    if ((f >= 500 && f < 504) || (f >= 580 && f < 584)) return PAD_JUMP;
+    for (int k = 0; k < s_course - 1; k++)
+        if (f >= 700u + 24u * (unsigned)k && f < 704u + 24u * (unsigned)k) return PAD_RIGHT;
+    const unsigned jump = 720u + 24u * (unsigned)(s_course - 1);
+    if (f >= jump && f < jump + 4) return PAD_JUMP;
     return 0;
+}
+
+/* the track menu on the bottom screen (the text console): Up / Down choose, A or Start go */
+static void pickCourse(void)
+{
+    static const char *const names[4] = {"Resort Island", "Radical City", "Regal Ruin", "Reactive Factory"};
+    int redraw = 1;
+    for (;;) {
+        if (redraw) {
+            iprintf("\x1b[2J\x1b[1;1H");
+            iprintf("  SONIC R  (Nintendo DS)\n\n  Elige la pista:\n\n");
+            for (int i = 0; i < 4; i++) iprintf("   %c %s\n", i + 1 == s_course ? '>' : ' ', names[i]);
+            iprintf("\n  Arriba/Abajo: elegir\n  A o Start: correr\n  (o toca el nombre)\n");
+            redraw = 0;
+        }
+        swiWaitForVBlank();
+        scanKeys();
+        const uint32_t d = keysDown();
+        if ((d & KEY_UP) && s_course > 1) s_course--, redraw = 1;
+        if ((d & KEY_DOWN) && s_course < 4) s_course++, redraw = 1;
+        if (d & KEY_TOUCH) { /* the four names sit on text rows 5-8 (1-based) of the 24, 8 pixels each */
+            touchPosition t;
+            touchRead(&t);
+            const int row = t.py / 8 - 3;
+            if (row >= 1 && row <= 4) { s_course = row; redraw = 1; break; }
+        }
+        if (d & (KEY_A | KEY_START)) break;
+    }
+    iprintf("\x1b[2J\x1b[1;1H");
 }
 #else
 static unsigned short autoStartBits(void) { return 0; }
+static void pickCourse(void) {}
 #endif
 
 static unsigned short pad_bits(void)
@@ -182,6 +219,7 @@ int platform_poll_gamepads(unsigned short *joySlotState, int maxSlots)
 int platform_init(int width, int height, int fullscreen, const char *title)
 {
     (void)width; (void)height; (void)fullscreen; (void)title;
+    pickCourse();
     iprintf("platform_init: data dir ok\n"); /* reached only after chdir(fat:/sonicr) and the SONICR.BIT probe */
     return 0; /* the hardware is set up in main() */
 }
