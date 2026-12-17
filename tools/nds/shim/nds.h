@@ -57,6 +57,7 @@ extern volatile uint32_t nds_shim_gfx[16];
 #define MATRIX_LOAD4x4       nds_shim_gfx[9]
 #define MATRIX_LOAD4x3       nds_shim_gfx[10]
 #define GFX_POLYGON_RAM_USAGE nds_shim_gfx[11]
+#define GFX_STATUS nds_shim_gfx[12]
 #define GFX_VERTEX_RAM_USAGE  nds_shim_gfx[12]
 #define MATRIX_IDENTITY      nds_shim_gfx[13]
 #define GL_PROJECTION 0

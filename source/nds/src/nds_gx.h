@@ -29,6 +29,7 @@ typedef struct {
     int farPct;       /* the adaptive draw distance, percent of the PC's */
     int prof[8];      /* ticks (32.7 kHz) from the world draw's start: [1] cull+sort [2] ground [3] racers [4] track+decos [5] objects+HUD [6] flush */
     int stripSame, stripUv; /* adjacent track faces on the same texture / with continuous UVs (strip candidates) */
+    int workMs, polyBudget; /* last frame's work in ms (platform_frame) and the polygon budget it set */
     int stripFaces;   /* track faces that continued a quad strip (2 vertices instead of 4) */
 } NdsGxStats;
 extern NdsGxStats g_ndsGx;

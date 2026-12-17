@@ -101,6 +101,7 @@ void platform_frame(uint32_t frameStartMs)
         const int work = (int)(platform_get_time_ms() - frameStartMs);
         static uint32_t t0, n;
         static int worst, shownFps, shownWork;
+        g_ndsGx.workMs = work;
         if (work > worst) worst = work;
         n++;
         const uint32_t now = platform_get_time_ms();
@@ -133,7 +134,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "racers %d track %d", TENTHS(q[3] - q[2]), TENTHS(q[4] - q[3]));
                 snprintf(l[4], 32, "obj+hud %d flush %d", TENTHS(q[5] - q[4]), TENTHS(q[6] - q[5]));
                 snprintf(l[5], 32, "strip same %d uv %d", g_ndsGx.stripSame, g_ndsGx.stripUv);
-                snprintf(l[6], 32, "strip made %d", g_ndsGx.stripFaces);
+                snprintf(l[6], 32, "fifo %d budget %d", q[7], g_ndsGx.polyBudget);
             } else {
                 snprintf(l[0], 32, "[2/3] frame %u", s_frames);
                 snprintf(l[1], 32, "trk %d lap %d pos %d", g_trackId, p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0);

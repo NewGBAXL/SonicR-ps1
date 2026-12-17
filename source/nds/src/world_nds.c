@@ -52,7 +52,8 @@ NdsGxStats g_ndsGx;
 #define VERTEX_BUDGET (6144 - 64)
 #define GROUND_CAP    1500
 #define GROUND_POLY_CAP 520   /* polygons the ground may take of the 2000: the near blocks; the track keeps the rest */   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
-#define POLY_BUDGET   2000   /* the geometry engine keeps 2048 polygons a frame */
+static int s_polyBudget = 2000;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
+#define POLY_BUDGET   s_polyBudget      /* the geometry engine keeps 2048 polygons a frame; measured, ~2000 of them take ~32 ms to draw */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
 static uint32_t s_gen = 0xFFFFFFFFu;
@@ -862,6 +863,11 @@ void ndsWorldDraw(void)
     /* the draw distance follows the geometry engine's room: when the last frame filled it, the far end (and the fog
  * that hides it) comes in; when it had plenty left, it goes back out to the target */
     static int s_farPct = FAR_PERCENT;
+    /* the frame must fit its 33 ms: the geometry engine's time per polygon is what is spent (the CPU waits on its FIFO),
+     * so the polygon budget follows the measured work of the last frame (platform_frame), 2000 .. 900 */
+    if (g_ndsGx.workMs > 30) { s_polyBudget -= 60; if (s_polyBudget < 900) s_polyBudget = 900; }
+    else if (g_ndsGx.workMs < 26 && s_polyBudget < 2000) s_polyBudget += 15;
+    g_ndsGx.polyBudget = s_polyBudget;
     int hit = g_ndsGx.polyRam >= POLY_BUDGET - 24 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200; /* the budget stops at POLY_BUDGET: "full" is just under it */
     if (hit) { if (s_farPct > 28) s_farPct -= 2; }
     else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
@@ -1093,6 +1099,7 @@ void ndsWorldDraw(void)
 
     glFlush(0); /* swap at the next vertical blank */
     g_ndsGx.prof[6] = (int)(ndsTicks() - t0);
+    g_ndsGx.prof[7] = (int)((GFX_STATUS >> 16) & 0x1FF); /* commands still queued: the geometry engine is behind the CPU */
 }
 
 void sr_consoleFrameReady(void)
