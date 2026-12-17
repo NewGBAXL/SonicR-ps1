@@ -77,6 +77,8 @@ void platform_sleep_ms(int ms)
     while ((int32_t)(platform_get_time_ms() - start) < ms) swiWaitForVBlank(); /* one vertical blank = 16.7 ms */
 }
 
+extern uint32_t g_ndsMusicWorst, g_ndsMusicTotal;
+#define TENTHS_P(t) ((int)(((uint32_t)(t) * 3055u) / 10000u))
 static unsigned s_frames; /* game frames run (counted by platform_frame; the debug boot script is keyed on it) */
 
 /* The game's frame: it ends at frameStartMs + 33 ms (the 30 Hz step), as on the console and the host twin
@@ -141,7 +143,9 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[2], 32, "x%d z%d t%ds", p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0, g_raceElapsedSec);
                 snprintf(l[3], 32, "pages %d palettes %d", g_ndsGx.pages, g_ndsGx.pals);
                 snprintf(l[4], 32, "stack left %d", (int)sr_ndsStackLeft());
-                l[5][0] = l[6][0] = 0;
+                snprintf(l[5], 32, "music read worst %d", TENTHS_P(g_ndsMusicWorst));
+                snprintf(l[6], 32, "logic (w - d) %d", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]));
+                g_ndsMusicWorst = 0;
             }
             iprintf("\x1b[s");
             for (int r = 0; r < 7; r++) iprintf("\x1b[%d;0H%-31s", 17 + r, l[r]);

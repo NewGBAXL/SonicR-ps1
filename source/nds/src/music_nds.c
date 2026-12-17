@@ -189,7 +189,20 @@ static void startStream(void)
 }
 
 /* read from the song into the free part of the ring; at the end of a looping song, back to its loop point */
+/* the card reads of the pump, for the statistics page: ticks of the worst call since the page last read it, and the frame's total */
+uint32_t g_ndsMusicWorst, g_ndsMusicTotal;
+extern uint32_t ndsTicks(void);
+static void musicPump(void);
 void ndsMusicPump(void)
+{
+    const uint32_t t = ndsTicks();
+    musicPump();
+    const uint32_t d = ndsTicks() - t;
+    g_ndsMusicTotal += d;
+    if (d > g_ndsMusicWorst) g_ndsMusicWorst = d;
+}
+
+static void musicPump(void)
 {
     if (!s_playing || !s_file) return;
     for (;;) {
