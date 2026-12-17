@@ -295,6 +295,10 @@ static void fogSetup(int32_t far)
 {
     const struct SrSkyStats *sk = sr_courseSky();
     s_fogOn = 0;
+#ifndef NDS_FOG /* off for now (user, 2026-12-17): build with -DNDS_FOG to bring the distance fade back */
+    (void)far;
+    return;
+#endif
     if (!sk || !sk->valid) return;
     uint32_t sum[3] = {0, 0, 0};
     for (unsigned i = 0; i < 256; i++) {
@@ -407,7 +411,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     const struct SrGridInfo *g = s_grid;
     const int32_t asx = g->sx < 0 ? -g->sx : g->sx, asz = g->sz < 0 ? -g->sz : g->sz;
     const int32_t radius = ((asx + asz) * 4 * 3 / 4) >> 4; /* > half the diagonal of 4 x 4 tiles */
-    const int32_t farG = far * 9 / 10;                      /* culled at the fog end, as the track */
+    const int32_t farG = far;                                /* culled at the same distance as the track and decorations */
     const int32_t span = farG + radius;
     const uint32_t colour = gxColour(g->rgb & 0x7FFF);
     int32_t c0 = (int32_t)(((int64_t)(cx - (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) - 1;
@@ -833,6 +837,7 @@ void ndsWorldDraw(void)
     int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
     if (hit) { if (s_farPct > 28) s_farPct -= 2; }
     else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
+    g_ndsGx.farPct = s_farPct;
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
     if (far < 1024) far = 1024;
 

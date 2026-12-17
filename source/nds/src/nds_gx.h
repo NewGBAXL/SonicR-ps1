@@ -26,6 +26,7 @@ typedef struct {
     int texKb;        /* texture VRAM used, KiB */
     int racers;       /* racers drawn */
     int racerFaces;   /* faces of theirs sent */
+    int farPct;       /* the adaptive draw distance, percent of the PC's */
     int stripFaces;   /* track faces that continued a quad strip (2 vertices instead of 4) */
 } NdsGxStats;
 extern NdsGxStats g_ndsGx;

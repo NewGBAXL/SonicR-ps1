@@ -83,6 +83,8 @@ extern void ndsMusicPump(void); /* music_nds.c: keeps the streaming ring full fr
 
 extern void ndsFrontDraw(void); /* front_nds.c: the menus' frame (nothing in a race) */
 
+static int sr_ndsStackLeft(void);
+
 void platform_frame(uint32_t frameStartMs)
 {
     ndsMusicPump();
@@ -92,19 +94,46 @@ void platform_frame(uint32_t frameStartMs)
     /* the test builds race in clear weather by day (rain and snow change the sky and the course pages) */
     { extern int g_weatherType, g_timeOfDay; g_weatherType = 0; g_timeOfDay = 1; }
 #endif
-    if ((++s_frames & 15u) == 0) {
-        /* rows 21-23, 32 columns: save/restore the cursor so the log keeps its place. Row 21 is the game's own state:
-         * the course, Sonic's world position, laps done and placing; it stays at 0 until a race has started. */
-        const Player *p = g_playerBase;
-        iprintf("\x1b[s\x1b[18;0Hracers %d faces %d      "
-                "\x1b[19;0Hgx part%d face%d skip%d   "
-                "\x1b[20;0Hram pol%d vtx%d tex%dK/512 fail%d   ",
-                g_ndsGx.racers, g_ndsGx.racerFaces, g_ndsGx.stripFaces, g_ndsGx.parts, g_ndsGx.faces, g_ndsGx.skipped, g_ndsGx.polyRam, g_ndsGx.vtxRam, g_ndsGx.texKb, g_ndsGx.texFail);
-        iprintf("\x1b[21;0Htrk %d x%d z%d     "
-                "\x1b[22;0Hlap %d pos %d t%ds      "
-                "\x1b[23;0Hframe %u pg%d pal%d     \x1b[u",
-                g_trackId, p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0,
-                p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0, g_raceElapsedSec, s_frames, g_ndsGx.pages, g_ndsGx.pals);
+    ++s_frames;
+    {   /* frames a second and the time the frame's work took (before the wait for the 33 ms step): worst of the second */
+        const int work = (int)(platform_get_time_ms() - frameStartMs);
+        static uint32_t t0, n;
+        static int worst, shownFps, shownWork;
+        if (work > worst) worst = work;
+        n++;
+        const uint32_t now = platform_get_time_ms();
+        if (now - t0 >= 1000) {
+            shownFps = (int)(n * 1000u / (now - t0)), shownWork = worst;
+            t0 = now, n = 0, worst = 0;
+        }
+        /* the touch screen flips the statistics page; the page is redrawn every 8 frames */
+        static int page, wasTouch;
+        const int touch = (keysHeld() & KEY_TOUCH) != 0;
+        if (touch && !wasTouch) { page ^= 1; s_frames |= 7u; s_frames++; } /* redraw at once */
+        wasTouch = touch;
+        if ((s_frames & 7u) == 0) {
+            const Player *p = g_playerBase;
+            char l[7][32];
+            if (page == 0) {
+                snprintf(l[0], 32, "[1/2] FPS %2d work %2dms", shownFps, shownWork);
+                snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
+                snprintf(l[2], 32, "track faces %d strip %d", g_ndsGx.faces, g_ndsGx.stripFaces);
+                snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
+                snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
+                snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
+                snprintf(l[6], 32, "touch = other page");
+            } else {
+                snprintf(l[0], 32, "[2/2] frame %u", s_frames);
+                snprintf(l[1], 32, "trk %d lap %d pos %d", g_trackId, p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0);
+                snprintf(l[2], 32, "x%d z%d t%ds", p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0, g_raceElapsedSec);
+                snprintf(l[3], 32, "pages %d palettes %d", g_ndsGx.pages, g_ndsGx.pals);
+                snprintf(l[4], 32, "stack left %d", (int)sr_ndsStackLeft());
+                l[5][0] = l[6][0] = 0;
+            }
+            iprintf("\x1b[s");
+            for (int r = 0; r < 7; r++) iprintf("\x1b[%d;0H%-31s", 17 + r, l[r]);
+            iprintf("\x1b[u");
+        }
     }
     const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
     if (elapsed < 33) {
@@ -322,9 +351,19 @@ void sr_consoleVramUpload(const void *data, int x, int y, int w, int h)
 #define NDS_STACK_BYTES (256 * 1024)
 static uint8_t s_gameStack[NDS_STACK_BYTES] __attribute__((aligned(8)));
 
+/* bytes of the game's stack never touched (painted at start): the low-water mark of its use */
+static int sr_ndsStackLeft(void)
+{
+    const uint32_t *w = (const uint32_t *)s_gameStack;
+    unsigned n = 0;
+    while (n < NDS_STACK_BYTES / 4 && w[n] == 0xA5A5A5A5u) n++;
+    return (int)(n * 4);
+}
+
 static int callOnStack(int (*fn)(int, char **))
 {
     int r;
+    memset(s_gameStack, 0xA5, NDS_STACK_BYTES);
 #ifndef __arm__
     r = fn(0, NULL); /* host check only */
 #else
