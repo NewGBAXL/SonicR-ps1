@@ -52,7 +52,12 @@ NdsGxStats g_ndsGx;
 #define VERTEX_BUDGET (6144 - 64)
 #define GROUND_POLY_CAP (s_polyBudget * 15 / 100) /* polygons the ground may take: the near blocks; the track keeps the rest */
 #define GROUND_CAP    (GROUND_POLY_CAP * 3)   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
-static int s_polyBudget = 1600;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
+static int s_polyBudget = 1500;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
+#ifdef NDS_ADAPT_BUDGET /* the budget follows the measured work: it stuck at 900 with work in the 27-32 ms band, so it is off until the frame is understood */
+#define ADAPT_BUDGET 1
+#else
+#define ADAPT_BUDGET 0
+#endif
 #define POLY_BUDGET   s_polyBudget      /* the geometry engine keeps 2048 polygons a frame; measured, ~2000 of them take ~32 ms to draw */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
@@ -88,7 +93,14 @@ void ndsGxInit(void)
     vramSetBankE(VRAM_E_TEX_PALETTE);
 }
 
-extern uint32_t ndsTicks(void); /* platform_nds.c: the 32.7 kHz tick */
+extern uint32_t ndsTicks(void);
+/* Profiling: the tick at the end of a phase of the world draw, and, with the statistics page showing (diag), the time the
+ * geometry engine then still needs to finish what the phase sent (waited out, so the phases do not mix). The CPU time of a
+ * phase is the difference of its marks; a phase whose "ge" is large is bound by the geometry engine, not by our code. */
+static uint32_t s_waitAcc;
+#define PHASE(i) do { const uint32_t t_ = ndsTicks(); g_ndsGx.prof[i] = (int)(t_ - t0 - s_waitAcc); \
+    if (g_ndsGx.diag) { while (GFX_STATUS & 0x08000000u) { } const uint32_t w_ = ndsTicks() - t_; g_ndsGx.geWait[i] = (int)w_; s_waitAcc += w_; } \
+    else g_ndsGx.geWait[i] = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
 static void bindCourse(const uint8_t *pack)
 {
@@ -845,6 +857,7 @@ void ndsWorldDraw(void)
     const uint8_t *pack = sr_coursePack(&gen);
     if (!pack) return;
     const uint32_t t0 = ndsTicks();
+    s_waitAcc = 0;
     if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);
@@ -868,7 +881,7 @@ void ndsWorldDraw(void)
     {   /* slow: the average of 45 frames moves the budget by one step, so that the distance does not pulse */
         static int acc, cnt;
         acc += g_ndsGx.workMs;
-        if (++cnt >= 45) {
+        if (++cnt >= 45 && ADAPT_BUDGET) {
             const int avg = acc / cnt;
             if (avg > 32) { s_polyBudget -= 100; if (s_polyBudget < 900) s_polyBudget = 900; }
             else if (avg < 27 && s_polyBudget < 2000) s_polyBudget += 50;
@@ -933,7 +946,7 @@ void ndsWorldDraw(void)
         }
     }
 
-    g_ndsGx.prof[1] = (int)(ndsTicks() - t0); /* culling and sorting */
+    PHASE(1); /* culling and sorting */
     fogSetup(far);
     drawSky(m);
 
@@ -945,13 +958,13 @@ void ndsWorldDraw(void)
     /* the ground first: its depth is behind everything, so only the room it takes matters, and drawn last it was
      * the first thing the full vertex memory dropped */
     drawGround(m, cx, cy, cz, far, &verts, &faces);
-    g_ndsGx.prof[2] = (int)(ndsTicks() - t0);
+    PHASE(2);
     loadProjection(far + far / 2, 0);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     s_zBias = 6;
     loadProjection(far + far / 2, 0);
     drawRacers(far, &verts);
-    g_ndsGx.prof[3] = (int)(ndsTicks() - t0);
+    PHASE(3);
     s_zBias = 0;
     loadProjection(far + far / 2, 0);
 
@@ -1090,17 +1103,17 @@ void ndsWorldDraw(void)
         }
     }
 
-    g_ndsGx.prof[4] = (int)(ndsTicks() - t0);
+    PHASE(4);
     drawObjects(far);
     drawHud();
-    g_ndsGx.prof[5] = (int)(ndsTicks() - t0);
+    PHASE(5);
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
     g_ndsGx.skipped = skipped;
 
     glFlush(0); /* swap at the next vertical blank */
-    g_ndsGx.prof[6] = (int)(ndsTicks() - t0);
+    g_ndsGx.prof[6] = (int)(ndsTicks() - t0 - s_waitAcc);
     g_ndsGx.prof[7] = (int)((GFX_STATUS >> 16) & 0x1FF); /* commands still queued: the geometry engine is behind the CPU */
 }
 

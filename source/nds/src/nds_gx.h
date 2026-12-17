@@ -27,6 +27,7 @@ typedef struct {
     int racers;       /* racers drawn */
     int racerFaces;   /* faces of theirs sent */
     int farPct;       /* the adaptive draw distance, percent of the PC's */
+    int geWait[8], diag; /* ticks the geometry engine needed after each phase (diag: the statistics page 3 is showing) */
     int prof[8];      /* ticks (32.7 kHz) from the world draw's start: [1] cull+sort [2] ground [3] racers [4] track+decos [5] objects+HUD [6] flush */
     int stripSame, stripUv; /* adjacent track faces on the same texture / with continuous UVs (strip candidates) */
     int workMs, polyBudget; /* last frame's work in ms (platform_frame) and the polygon budget it set */
