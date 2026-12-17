@@ -79,8 +79,11 @@ static unsigned s_frames; /* game frames run (counted by platform_frame; the deb
 
 /* The game's frame: it ends at frameStartMs + 33 ms (the 30 Hz step), as on the console and the host twin
  * (source/sdl/twin/platform_twin.c). Nothing to yield to: no fiber. */
+extern void ndsMusicPump(void); /* music_nds.c: keeps the streaming ring full from the card */
+
 void platform_frame(uint32_t frameStartMs)
 {
+    ndsMusicPump();
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
 #ifndef NDS_ANY_WEATHER
     /* the test builds race in clear weather by day (rain and snow change the sky and the course pages) */
@@ -204,7 +207,7 @@ int platform_poll_events(unsigned char *keystateOut, int keystateSize)
     return 0;
 }
 
-void platform_pump_events(void) { fill_keys(); }
+void platform_pump_events(void) { fill_keys(); ndsMusicPump(); }
 int platform_init_gamepads(void) { return 0; }
 
 int platform_poll_gamepads(unsigned short *joySlotState, int maxSlots)
