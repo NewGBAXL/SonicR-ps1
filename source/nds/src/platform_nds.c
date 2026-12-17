@@ -120,7 +120,7 @@ void platform_frame(uint32_t frameStartMs)
             if (page == 0) {
                 snprintf(l[0], 32, "[1/3] FPS %2d work %2dms", shownFps, shownWork);
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
-                snprintf(l[2], 32, "track faces %d strip %d", g_ndsGx.faces, g_ndsGx.stripFaces);
+                snprintf(l[2], 32, "track faces %d merged %d", g_ndsGx.faces, g_ndsGx.stripFaces);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);

@@ -52,7 +52,7 @@ NdsGxStats g_ndsGx;
 #define VERTEX_BUDGET (6144 - 64)
 #define GROUND_POLY_CAP (s_polyBudget * 15 / 100) /* polygons the ground may take: the near blocks; the track keeps the rest */
 #define GROUND_CAP    (GROUND_POLY_CAP * 3)   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
-static int s_polyBudget = 2000;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
+static int s_polyBudget = 1600;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
 #define POLY_BUDGET   s_polyBudget      /* the geometry engine keeps 2048 polygons a frame; measured, ~2000 of them take ~32 ms to draw */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
@@ -865,12 +865,20 @@ void ndsWorldDraw(void)
     static int s_farPct = FAR_PERCENT;
     /* the frame must fit its 33 ms: the geometry engine's time per polygon is what is spent (the CPU waits on its FIFO),
      * so the polygon budget follows the measured work of the last frame (platform_frame), 2000 .. 900 */
-    if (g_ndsGx.workMs > 32) { s_polyBudget -= 40; if (s_polyBudget < 900) s_polyBudget = 900; }
-    else if (g_ndsGx.workMs < 29 && s_polyBudget < 2000) s_polyBudget += 15;
+    {   /* slow: the average of 45 frames moves the budget by one step, so that the distance does not pulse */
+        static int acc, cnt;
+        acc += g_ndsGx.workMs;
+        if (++cnt >= 45) {
+            const int avg = acc / cnt;
+            if (avg > 32) { s_polyBudget -= 100; if (s_polyBudget < 900) s_polyBudget = 900; }
+            else if (avg < 27 && s_polyBudget < 2000) s_polyBudget += 50;
+            acc = cnt = 0;
+        }
+    }
     g_ndsGx.polyBudget = s_polyBudget;
     int hit = g_ndsGx.polyRam >= POLY_BUDGET - 24 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200; /* the budget stops at POLY_BUDGET: "full" is just under it */
-    if (hit) { if (s_farPct > 40) s_farPct -= 2; }
-    else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
+    if (hit) { if (0) s_farPct -= 2; /* fixed distance: the pulsing came from moving it and the budget together */ }
+    else if (s_farPct < FAR_PERCENT) s_farPct++;
     g_ndsGx.farPct = s_farPct;
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
     if (far < 1024) far = 1024;
@@ -969,30 +977,33 @@ void ndsWorldDraw(void)
             loadMat(rv, rv, -cx, -cy, -cz);
             const int fading = s_fogOn && cand[c].z + (int32_t)p->radius > s_fog0;
             const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
-            /* Faces of a part are the two edges (vertices 2k, 2k+1) and (2k+2, 2k+3) of a strip. When a face's far edge
-             * carries the next face's near edge (same texture, same texel corners, same colours) the pair is a quad
-             * strip: 2 vertices a face instead of 4. Anything that breaks the run (a skipped face, another texture,
-             * UVs that restart: tiled road) starts a new strip; a lone face is a strip of one quad. */
-            int inStrip = 0;
-            uint32_t pTex = 0, pPal = 0, pc2 = 0, pc3 = 0;
-            int pu2 = 0, pw2 = 0, pu3 = 0, pw3 = 0;
-            for (unsigned k = 0; k < p->fcount; k++, f++) {
+            /* A part is a strip: face k has the cross-sections (vertices 2k, 2k+1) and (2k+2, 2k+3). Far parts are drawn
+             * with merged faces: a run of faces on one texture becomes one quad from the first near edge to the last far
+             * edge (the texel cell stretched over the run), 2 faces a quad beyond 35 % of the draw distance and 3 beyond
+             * 65 %. Half the polygons for the far road, and no quad that appears and vanishes one by one. */
+            const unsigned lodStep = cand[c].z > far * 65 / 100 ? 3u : cand[c].z > far * 35 / 100 ? 2u : 1u;
+            for (unsigned k = 0; k < p->fcount;) {
                 if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); break; }
-                unsigned ti = f->tref;
-                if (ti >= slotCount || !slot[ti].tex) { skipped++; inStrip = 0; continue; }
-                const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
+                const unsigned ti = f[k].tref;
+                unsigned run = 1;
+                while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x80) == 0) run++;
+                const unsigned last = k + run - 1;
+                const struct SrStripFace *fk = &f[k];
+                k += run;
+                if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                const struct SrVertex *q0 = &v[2 * (k - run)], *q1 = &v[2 * (k - run) + 1], *q2 = &v[2 * last + 3], *q3 = &v[2 * last + 2];
                 int32_t z0 = 0, z1 = 0, z2 = 0, z3 = 0;
                 if (fading) {
                     z0 = zOf(&zr, q0->x, q0->y, q0->z); z1 = zOf(&zr, q1->x, q1->y, q1->z);
                     z2 = zOf(&zr, q2->x, q2->y, q2->z); z3 = zOf(&zr, q3->x, q3->y, q3->z);
                     int32_t zmin = z0 < z1 ? z0 : z1; if (z2 < zmin) zmin = z2; if (z3 < zmin) zmin = z3;
-                    if (zmin > s_fog1) { inStrip = 0; continue; } /* wholly past the fog end */
+                    if (zmin > s_fog1) continue; /* wholly past the fog end */
                 }
                 int u[4], w[4];
                 texCorners(&s_tref[ti], 4, u, w);
                 uint32_t c0, c1, c2, c3;
-                if (f->flags & 0x80) {
-                    uint32_t fc = f->flat;
+                if (fk->flags & 0x80) {
+                    uint32_t fc = fk->flat;
                     if (fading) fc = fade15(fc, (z0 + z1 + z2 + z3) >> 2);
                     c0 = c1 = c2 = c3 = gxColour(fc);
                 } else if (fading) {
@@ -1002,30 +1013,15 @@ void ndsWorldDraw(void)
                     c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
                 }
-                if (inStrip && slot[ti].tex == pTex && slot[ti].pal == pPal) {
-                    g_ndsGx.stripSame++;
-                    if (u[0] == pu3 && w[0] == pw3 && u[1] == pu2 && w[1] == pw2) g_ndsGx.stripUv++;
-                }
-                /* the previous face's slots 3 and 2 are this face's slots 0 and 1 (vertices 2k, 2k+1) */
-                if (inStrip && slot[ti].tex == pTex && slot[ti].pal == pPal && u[0] == pu3 && w[0] == pw3 &&
-                    u[1] == pu2 && w[1] == pw2 && c0 == pc3 && c1 == pc2) {
-                    vtx(q3, c3, u[3], w[3]);
-                    vtx(q2, c2, u[2], w[2]);
-                    verts += 2;
-                    g_ndsGx.stripFaces++;
-                } else {
-                    bindTex(&slot[ti]);
-                    GFX_BEGIN = 3; /* quad strip: vertices 0 1 2 3 are the quad's 0 1 3 2 */
-                    vtx(q0, c0, u[0], w[0]);
-                    vtx(q1, c1, u[1], w[1]);
-                    vtx(q3, c3, u[3], w[3]);
-                    vtx(q2, c2, u[2], w[2]);
-                    verts += 4;
-                }
-                inStrip = 1;
-                pTex = slot[ti].tex, pPal = slot[ti].pal;
-                pc2 = c2, pc3 = c3, pu2 = u[2], pw2 = w[2], pu3 = u[3], pw3 = w[3];
+                bindTex(&slot[ti]);
+                GFX_BEGIN = 1;
+                vtx(q0, c0, u[0], w[0]);
+                vtx(q1, c1, u[1], w[1]);
+                vtx(q2, c2, u[2], w[2]);
+                vtx(q3, c3, u[3], w[3]);
+                verts += 4;
                 faces++;
+                if (run > 1) g_ndsGx.stripFaces += (int)run; /* now: faces that were merged into a far quad */
             }
             GFX_END = 0;
         } else {
