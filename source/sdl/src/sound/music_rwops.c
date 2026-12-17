@@ -234,6 +234,30 @@ SDL_RWops *MusicRW_OpenSon(const char *path, uint32_t rate,
                            uint16_t channels, uint16_t bits)
 {
     FILE *fp = fopen(path, "rb");
+#ifdef SONICR_NDS
+    if (!fp) {
+        /* The DS has no .son: the track is MUSIC/TRKnn.PCM (tools/nds/mkmusic.py), 32,768 Hz, streamed by
+         * music_nds.c. The game only needs the length it would have had at 44.1 kHz (the clock of once-tracks). */
+        const char *t = strstr(path, "track");
+        int n = t ? atoi(t + 5) : 0;
+        char pcm[48];
+        uint32_t hdr[4];
+        snprintf(pcm, sizeof(pcm), "MUSIC/TRK%02d.PCM", n);
+        FILE *pf = n ? fopen(pcm, "rb") : NULL;
+        if (!pf) return NULL;
+        const int ok = fread(hdr, 4, 4, pf) == 4 && hdr[0] == 0x554D5253u; /* "SRMU" */
+        fclose(pf);
+        if (!ok || hdr[1] == 0) return NULL;
+        const uint32_t sz = (uint32_t)(((uint64_t)hdr[2] * 44100u / hdr[1]) * 4u);
+        MusicSrc *m = (MusicSrc *)calloc(1, sizeof(*m));
+        if (!m) return NULL;
+        m->mode = 0;
+        m->dataSize = sz;
+        m->total = 44 + (int64_t)sz;
+        build_wav_header(m->header, rate, channels, bits, sz);
+        return make_rw(m);
+    }
+#endif
     if (!fp) {
         return NULL;
     }
