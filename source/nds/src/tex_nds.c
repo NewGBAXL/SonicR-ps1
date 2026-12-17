@@ -24,6 +24,7 @@
 #include "gen/srpack.h"
 #include "nds_gx.h"
 #include "game/sr_console.h"
+#include "gen/srhud.h"
 
 #define SH_X0   320
 #define SH_W    704
@@ -121,6 +122,8 @@ static int allocPalette(unsigned clut, unsigned depth)
 
 static NdsTexSlot s_racerTex[2];
 static NdsTexSlot s_skyTex;
+static struct { uint16_t tpage, clut; NdsTexSlot s; } s_hudSlot[80]; /* the race HUD's pages and CLUTs (game/hud.c) */
+static unsigned s_nhud;
 static NdsTexSlot s_miscTex[17];     /* MISC00 (rings, effects), then the 16 CLUT cells of MISC01 */
 static NdsTexSlot s_groundTex[120];  /* GTRF: one per ground tile number */
 static NdsTexSlot s_lodTex[16];      /* GLOD: one CLUT per 64 x 64 cell of the ground LOD page */
@@ -174,6 +177,20 @@ int ndsTexBind(const uint8_t *pack)
         makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
     /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
     makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
+    /* the race HUD (game/hud.c): ICON00 as it is, MISC00 (already above), and the atlas page with one 16-colour CLUT a region */
+    s_nhud = 0;
+    makeSlot(SR_HUD_ICON00_TPAGE, SR_HUD_ICON00_CLUT, &s_hudSlot[s_nhud].s);
+    s_hudSlot[s_nhud].tpage = SR_HUD_ICON00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_ICON00_CLUT;
+    makeSlot(SR_HUD_MISC00_TPAGE, SR_HUD_MISC00_CLUT, &s_hudSlot[s_nhud].s);
+    s_hudSlot[s_nhud].tpage = SR_HUD_MISC00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_MISC00_CLUT;
+    for (unsigned r = 0; r < SR_HUD_NREGIONS && s_nhud < 80; r++) {
+        unsigned k = 0;
+        for (; k < s_nhud; k++)
+            if (s_hudSlot[k].tpage == SR_HUD_ATLAS_TPAGE && s_hudSlot[k].clut == srHudRegions[r].clut) break;
+        if (k < s_nhud) continue;
+        makeSlot(SR_HUD_ATLAS_TPAGE, srHudRegions[r].clut, &s_hudSlot[s_nhud].s);
+        s_hudSlot[s_nhud].tpage = SR_HUD_ATLAS_TPAGE, s_hudSlot[s_nhud++].clut = srHudRegions[r].clut;
+    }
     /* the racers' two shared pages (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
      * CLUT (0, 510)), uploaded with the shared set */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
@@ -212,6 +229,13 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
 const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }
 
 const NdsTexSlot *ndsMiscTex(unsigned page, unsigned cell) { return &s_miscTex[page ? 1 + (cell & 15) : 0]; }
+
+const NdsTexSlot *ndsHudTex(unsigned tpage, unsigned clut)
+{
+    for (unsigned k = 0; k < s_nhud; k++)
+        if (s_hudSlot[k].tpage == tpage && s_hudSlot[k].clut == clut) return &s_hudSlot[k].s;
+    return 0;
+}
 
 const NdsTexSlot *ndsSkyTex(void) { return &s_skyTex; }
 

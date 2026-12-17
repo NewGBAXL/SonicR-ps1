@@ -41,6 +41,7 @@ const NdsTexSlot *ndsGroundSlots(void);                             /* 120 groun
 const NdsTexSlot *ndsLodSlots(void);                                /* 16 cells of the ground LOD page */
 const NdsTexSlot *ndsSkyTex(void);                                  /* the sky panorama page (tex 0 = none) */
 const NdsTexSlot *ndsMiscTex(unsigned page, unsigned cell);         /* objects' pages: 0 = MISC00, 1 = MISC01 cell */
+const NdsTexSlot *ndsHudTex(unsigned tpage, unsigned clut);          /* the race HUD's pages, or NULL */
 const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers' shared pages 0 / 1 */
 
 #endif

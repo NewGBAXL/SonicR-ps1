@@ -30,6 +30,7 @@
 #include "nds_gx.h"
 #include "game/racers.h"
 #include "game/objects.h"
+#include "game/hud.h"
 #include "game/sr_console.h"
 #include "sonicr_globals.h"
 
@@ -498,7 +499,7 @@ static inline int objDepth(int32_t d)
     int32_t cz = (d - 8) >> VIEW_SHIFT; /* a little in front of the surface it sits on */
     if (cz < 1) cz = 1;
     int32_t z = s_projA + s_projB / cz; /* z_ndc * 4096 = a + b / cz */
-    return z > 0x0FFE ? 0x0FFE : z < -4095 ? -4095 : z;
+    return z > 0x0FFE ? 0x0FFE : z < -3800 ? -3800 : z; /* the HUD is nearer still */
 }
 
 static void drawObjects(int32_t far)
@@ -539,6 +540,56 @@ static void drawObjects(int32_t far)
             GFX_TEX_COORD = (uint32_t)((c & 1 ? uR : uL) & 0xFFFF) | ((uint32_t)(c & 2 ? vB : vT) << 16);
             GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(o->y[c]) << 16) | (uint16_t)skyX(o->x[c]);
             GFX_VERTEX16 = (uint16_t)z;
+        }
+        GFX_END = 0;
+    }
+}
+
+/* ---- the race HUD (game/hud.c: the game's own 2D layout, quads of the console's pages, far to near) and the fade
+ * iris, over everything: each quad one step nearer than the one before it. ---- */
+static void drawHud(void)
+{
+    const int n = sr_hudFrame();
+    if (n <= 0) return;
+    MATRIX_CONTROL = GL_PROJECTION;
+    MATRIX_IDENTITY = 0;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_IDENTITY = 0;
+    s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    for (int i = 0; i < g_srHudCount; i++) {
+        const struct SrHudQuad *o = &g_srHudQuads[i];
+        if (o->x1 <= o->x0 || o->y1 <= o->y0) continue;
+        const NdsTexSlot *ts = ndsHudTex(o->tpage, o->clut);
+        if (!ts || !ts->tex) { g_srHudMiss++; continue; }
+        GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(8);
+        bindTex(ts);
+        const uint32_t c = o->colour;
+        const uint32_t c15 = ((c & 0xFF) >> 3) | (((c >> 8) & 0xFF) >> 3) << 5 | (((c >> 16) & 0xFF) >> 3) << 10;
+        const int uL = o->u * 16 + 1, uR = (o->u + o->w) * 16 - 1, vT = o->v * 16 + 1, vB = (o->v + o->h) * 16 - 1;
+        const int z = -3900 - i;
+        GFX_BEGIN = 1;
+        GFX_COLOR = gxColour(c15);
+        for (int k = 0; k < 4; k++) {
+            const int x = k == 0 || k == 3 ? o->x0 : o->x1, y = k < 2 ? o->y0 : o->y1;
+            GFX_TEX_COORD = (uint32_t)((k == 0 || k == 3 ? uL : uR) & 0xFFFF) | ((uint32_t)(k < 2 ? vT : vB) << 16);
+            GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(y) << 16) | (uint16_t)skyX(x);
+            GFX_VERTEX16 = (uint16_t)z;
+        }
+        GFX_END = 0;
+    }
+    if (g_srIrisCount > 0) {
+        GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(9);
+        GFX_TEX_FORMAT = 0; /* flat black */
+        s_lastTex = 0;
+        GFX_BEGIN = 1;
+        GFX_COLOR = 0;
+        for (int i = 0; i < g_srIrisCount; i++) {
+            const struct SrIrisQuad *q = &g_srIris[i];
+            static const unsigned order[4] = {0, 1, 3, 2};
+            for (int k = 0; k < 4; k++) {
+                GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(q->y[order[k]]) << 16) | (uint16_t)skyX(q->x[order[k]]);
+                GFX_VERTEX16 = (uint16_t)(-4050 - i);
+            }
         }
         GFX_END = 0;
     }
@@ -955,6 +1006,7 @@ void ndsWorldDraw(void)
     }
 
     drawObjects(far);
+    drawHud();
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
