@@ -50,8 +50,8 @@ NdsGxStats g_ndsGx;
 #endif
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
-#define GROUND_CAP    1500
-#define GROUND_POLY_CAP 520   /* polygons the ground may take of the 2000: the near blocks; the track keeps the rest */   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
+#define GROUND_POLY_CAP (s_polyBudget * 15 / 100) /* polygons the ground may take: the near blocks; the track keeps the rest */
+#define GROUND_CAP    (GROUND_POLY_CAP * 3)   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
 static int s_polyBudget = 2000;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
 #define POLY_BUDGET   s_polyBudget      /* the geometry engine keeps 2048 polygons a frame; measured, ~2000 of them take ~32 ms to draw */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
@@ -865,11 +865,11 @@ void ndsWorldDraw(void)
     static int s_farPct = FAR_PERCENT;
     /* the frame must fit its 33 ms: the geometry engine's time per polygon is what is spent (the CPU waits on its FIFO),
      * so the polygon budget follows the measured work of the last frame (platform_frame), 2000 .. 900 */
-    if (g_ndsGx.workMs > 30) { s_polyBudget -= 60; if (s_polyBudget < 900) s_polyBudget = 900; }
-    else if (g_ndsGx.workMs < 26 && s_polyBudget < 2000) s_polyBudget += 15;
+    if (g_ndsGx.workMs > 32) { s_polyBudget -= 40; if (s_polyBudget < 900) s_polyBudget = 900; }
+    else if (g_ndsGx.workMs < 29 && s_polyBudget < 2000) s_polyBudget += 15;
     g_ndsGx.polyBudget = s_polyBudget;
     int hit = g_ndsGx.polyRam >= POLY_BUDGET - 24 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200; /* the budget stops at POLY_BUDGET: "full" is just under it */
-    if (hit) { if (s_farPct > 28) s_farPct -= 2; }
+    if (hit) { if (s_farPct > 40) s_farPct -= 2; }
     else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
     g_ndsGx.farPct = s_farPct;
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
