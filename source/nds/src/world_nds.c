@@ -955,8 +955,13 @@ void ndsWorldDraw(void)
     const NdsTexSlot *slot = ndsTexSlots(&slotCount);
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
 
+    /* the track first (nearest to farthest), then the decorations with what is left, at most 35 % of the budget: the
+     * trees near the player used to take the polygons that the road ahead needed */
+    int decoFaces = 0;
+    for (int pass = 0; pass < 2; pass++)
     for (unsigned c = 0; c < nc; c++) {
         const unsigned idx = cand[c].idx;
+        if ((idx < np) != (pass == 0)) continue;
         if (idx < np) {
             const struct SrPart *p = &s_parts[idx];
             const struct SrVertex *v = &s_pv[p->vfirst];
@@ -1058,7 +1063,7 @@ void ndsWorldDraw(void)
                     const struct SrDecoFace *f = df;
                     for (unsigned k = 0; k < nf; k++, f++) {
                         if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
-                        if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped++; continue; }
+                        if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET || decoFaces >= POLY_BUDGET * 35 / 100) { skipped++; continue; }
                         unsigned ti = f->tref;
                         if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
                         const unsigned hi = f->hi;
@@ -1081,6 +1086,7 @@ void ndsWorldDraw(void)
                         if (quad) vtx(&dv[s3], gxColour(fading ? fade15(dv[s3].rgb & 0x7FFF, z3) : dv[s3].rgb & 0x7FFF), u[3], w[3]);
                         verts += quad ? 4 : 3;
                         faces++;
+                        decoFaces++;
                     }
                     GFX_END = 0;
                 }
