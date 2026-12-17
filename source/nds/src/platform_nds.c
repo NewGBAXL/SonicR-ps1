@@ -114,7 +114,6 @@ void platform_frame(uint32_t frameStartMs)
         const int touch = (keysHeld() & KEY_TOUCH) != 0;
         if (touch && !wasTouch) { page = (page + 1) % 3; s_frames |= 7u; s_frames++; } /* redraw at once */
         wasTouch = touch;
-        g_ndsGx.diag = page == 2; /* page 3 waits the geometry engine out after each phase to tell it from our own time */
         if ((s_frames & 7u) == 0) {
             const Player *p = g_playerBase;
             char l[7][32];
@@ -129,13 +128,13 @@ void platform_frame(uint32_t frameStartMs)
             } else if (page == 2) {
                 const int *q = g_ndsGx.prof;
 #define TENTHS(t) (((t) * 3055) / 10000) /* ticks of 30.5 us -> tenths of a ms */
-                snprintf(l[0], 32, "[3/3] ms/10 (race frame)");
-                snprintf(l[1], 32, "work %d draw %d cull %d", shownWork * 10, TENTHS(q[6]), TENTHS(q[1]));
-                snprintf(l[2], 32, "ground cpu %d ge %d", TENTHS(q[2] - q[1]), TENTHS(g_ndsGx.geWait[2]));
-                snprintf(l[3], 32, "racers cpu %d ge %d", TENTHS(q[3] - q[2]), TENTHS(g_ndsGx.geWait[3]));
-                snprintf(l[4], 32, "track  cpu %d ge %d", TENTHS(q[4] - q[3]), TENTHS(g_ndsGx.geWait[4]));
-                snprintf(l[5], 32, "obj+hud cpu %d ge %d", TENTHS(q[5] - q[4]), TENTHS(g_ndsGx.geWait[5]));
-                snprintf(l[6], 32, "fifo %d budget %d", q[7], g_ndsGx.polyBudget);
+                snprintf(l[0], 32, "[3/3] w%d d%d c%d (ms/10)", shownWork * 10, TENTHS(q[7]), TENTHS(q[1]));
+                snprintf(l[1], 32, "ground %d q%d", TENTHS(q[2] - q[1]), g_ndsGx.fifoAvg[2]);
+                snprintf(l[2], 32, "racers %d q%d", TENTHS(q[3] - q[2]), g_ndsGx.fifoAvg[3]);
+                snprintf(l[3], 32, "track  %d q%d", TENTHS(q[4] - q[3]), g_ndsGx.fifoAvg[4]);
+                snprintf(l[4], 32, "decos  %d q%d", TENTHS(q[5] - q[4]), g_ndsGx.fifoAvg[5]);
+                snprintf(l[5], 32, "objects %d q%d", TENTHS(q[6] - q[5]), g_ndsGx.fifoAvg[6]);
+                snprintf(l[6], 32, "hud    %d q%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7]);
             } else {
                 snprintf(l[0], 32, "[2/3] frame %u", s_frames);
                 snprintf(l[1], 32, "trk %d lap %d pos %d", g_trackId, p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0);

@@ -97,10 +97,11 @@ extern uint32_t ndsTicks(void);
 /* Profiling: the tick at the end of a phase of the world draw, and, with the statistics page showing (diag), the time the
  * geometry engine then still needs to finish what the phase sent (waited out, so the phases do not mix). The CPU time of a
  * phase is the difference of its marks; a phase whose "ge" is large is bound by the geometry engine, not by our code. */
-static uint32_t s_waitAcc;
-#define PHASE(i) do { const uint32_t t_ = ndsTicks(); g_ndsGx.prof[i] = (int)(t_ - t0 - s_waitAcc); \
-    if (g_ndsGx.diag) { while (GFX_STATUS & 0x08000000u) { } const uint32_t w_ = ndsTicks() - t_; g_ndsGx.geWait[i] = (int)w_; s_waitAcc += w_; } \
-    else g_ndsGx.geWait[i] = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
+static uint32_t s_waitAcc, s_fq, s_fn;
+/* FIFO_SAMPLE: the geometry engine's command queue (0..256 entries) read as the loops run. Near 0 the engine is waiting for
+ * us (our code is the limit); near 256 we are waiting for it (it is). PHASE closes a phase with the average. */
+#define FIFO_SAMPLE() (s_fq += (GFX_STATUS >> 16) & 0x1FFu, s_fn++)
+#define PHASE(i) do { FIFO_SAMPLE(); g_ndsGx.prof[i] = (int)(ndsTicks() - t0); g_ndsGx.fifoAvg[i] = s_fn ? (int)(s_fq / s_fn) : -1; s_fq = s_fn = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
 static void bindCourse(const uint8_t *pack)
 {
@@ -279,6 +280,7 @@ static void drawRacers(int32_t far, int *verts)
                 GFX_BEGIN = quad ? 1 : 0; /* quads, then triangles */
                 const struct SrCharFace *f = &m->faces[L->ffirst];
                 for (unsigned k = 0; k < L->fcount; k++, f++) {
+                    FIFO_SAMPLE();
                     if (((f->flags & 1) != 0) != (quad != 0)) continue;
                     if (*verts + 4 > VERTEX_BUDGET) break;
                     const NdsTexSlot *ts = ndsRacerTex(f->page);
@@ -478,6 +480,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     const int polyStart = *faces;
     GFX_BEGIN = 1;
     for (unsigned bi = 0; bi < nblk; bi++) {
+        FIFO_SAMPLE();
         const unsigned id = blkId[blkSorted[bi]];
         const int32_t br = id >> 5, bc = id & 31, vz = blkZ[blkSorted[bi]];
         {
@@ -857,7 +860,7 @@ void ndsWorldDraw(void)
     const uint8_t *pack = sr_coursePack(&gen);
     if (!pack) return;
     const uint32_t t0 = ndsTicks();
-    s_waitAcc = 0;
+    s_fq = s_fn = 0;
     if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);
@@ -979,7 +982,7 @@ void ndsWorldDraw(void)
     /* the track first (nearest to farthest), then the decorations with what is left, at most 35 % of the budget: the
      * trees near the player used to take the polygons that the road ahead needed */
     int decoFaces = 0;
-    for (int pass = 0; pass < 2; pass++)
+    for (int pass = 0; pass < 2; pass++) {
     for (unsigned c = 0; c < nc; c++) {
         const unsigned idx = cand[c].idx;
         if ((idx < np) != (pass == 0)) continue;
@@ -996,6 +999,7 @@ void ndsWorldDraw(void)
              * 65 %. Half the polygons for the far road, and no quad that appears and vanishes one by one. */
             const unsigned lodStep = cand[c].z > far * 65 / 100 ? 3u : cand[c].z > far * 35 / 100 ? 2u : 1u;
             for (unsigned k = 0; k < p->fcount;) {
+                FIFO_SAMPLE();
                 if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); break; }
                 const unsigned ti = f[k].tref;
                 unsigned run = 1;
@@ -1071,6 +1075,7 @@ void ndsWorldDraw(void)
                     GFX_BEGIN = quad ? 1 : 0;
                     const struct SrDecoFace *f = df;
                     for (unsigned k = 0; k < nf; k++, f++) {
+                        FIFO_SAMPLE();
                         if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
                         if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET || decoFaces >= POLY_BUDGET * 35 / 100) { skipped++; continue; }
                         unsigned ti = f->tref;
@@ -1102,19 +1107,19 @@ void ndsWorldDraw(void)
             }
         }
     }
+    PHASE(4 + pass); /* 4: the track, 5: the decorations */
+    }
 
-    PHASE(4);
     drawObjects(far);
+    PHASE(6);
     drawHud();
-    PHASE(5);
+    PHASE(7);
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
     g_ndsGx.skipped = skipped;
 
     glFlush(0); /* swap at the next vertical blank */
-    g_ndsGx.prof[6] = (int)(ndsTicks() - t0 - s_waitAcc);
-    g_ndsGx.prof[7] = (int)((GFX_STATUS >> 16) & 0x1FF); /* commands still queued: the geometry engine is behind the CPU */
 }
 
 void sr_consoleFrameReady(void)
