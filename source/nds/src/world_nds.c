@@ -50,7 +50,8 @@ NdsGxStats g_ndsGx;
 #endif
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
-#define GROUND_CAP    1500   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
+#define GROUND_CAP    1500
+#define GROUND_POLY_CAP 520   /* polygons the ground may take of the 2000: the near blocks; the track keeps the rest */   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
 #define POLY_BUDGET   2000   /* the geometry engine keeps 2048 polygons a frame */
 #define MAX_CAND      4096   /* parts + decorations that passed the cull in one frame */
 
@@ -86,6 +87,7 @@ void ndsGxInit(void)
     vramSetBankE(VRAM_E_TEX_PALETTE);
 }
 
+extern uint32_t ndsTicks(void); /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
 static void bindCourse(const uint8_t *pack)
 {
@@ -435,14 +437,39 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     loadMat(rv, rv, -cx, -cy, -cz);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(4);
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
-    GFX_BEGIN = 1;
-    for (int32_t br = r0; br <= r1; br++) {
+    /* the visible blocks, nearest first (16 distance bins), so that the share of the geometry budget the ground may
+     * take (GROUND_POLY_CAP) is spent on the near ground and the track keeps the rest */
+    static uint16_t blkId[1024], blkSorted[1024];
+    static int32_t blkZ[1024];
+    unsigned nblk = 0;
+    unsigned bins[17] = {0};
+    const int32_t binW = farG / 16 + 1;
+    for (int32_t br = r0; br <= r1; br++)
         for (int32_t bc = c0; bc <= c1; bc++) {
             if (!(s_gridBlocks[br] >> bc & 1)) continue;
             const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
             int32_t vz;
             if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
-            if (*verts + 4 > VERTEX_BUDGET || *faces >= POLY_BUDGET) { g_ndsGx.skipped++; continue; }
+            blkId[nblk] = (uint16_t)(br << 5 | bc), blkZ[nblk] = vz;
+            int bin = vz < 0 ? 0 : vz / binW;
+            if (bin > 15) bin = 15;
+            bins[bin + 1]++;
+            nblk++;
+        }
+    for (int i = 0; i < 16; i++) bins[i + 1] += bins[i];
+    for (unsigned i = 0; i < nblk; i++) {
+        int bin = blkZ[i] < 0 ? 0 : blkZ[i] / binW;
+        if (bin > 15) bin = 15;
+        blkSorted[bins[bin]++] = (uint16_t)i;
+    }
+    const int polyStart = *faces;
+    GFX_BEGIN = 1;
+    for (unsigned bi = 0; bi < nblk; bi++) {
+        const unsigned id = blkId[blkSorted[bi]];
+        const int32_t br = id >> 5, bc = id & 31, vz = blkZ[blkSorted[bi]];
+        {
+            const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
+            if (*verts + 4 > VERTEX_BUDGET || *faces >= POLY_BUDGET || *faces - polyStart >= GROUND_POLY_CAP) { g_ndsGx.skipped++; continue; }
             const int cheap = *verts + 16 * 4 > GROUND_CAP;
             const int xa = (int16_t)(x0 >> 4), xb = (int16_t)((x0 + 4 * g->sx) >> 4);
             const int za = (int16_t)(z0 >> 4), zb = (int16_t)((z0 + 4 * g->sz) >> 4);
@@ -816,6 +843,7 @@ void ndsWorldDraw(void)
     uint32_t gen = 0;
     const uint8_t *pack = sr_coursePack(&gen);
     if (!pack) return;
+    const uint32_t t0 = ndsTicks();
     if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);
@@ -823,7 +851,7 @@ void ndsWorldDraw(void)
     }
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 
-    g_ndsGx.stripFaces = 0;
+    g_ndsGx.stripFaces = g_ndsGx.stripSame = g_ndsGx.stripUv = 0;
     g_ndsGx.polyRam = GFX_POLYGON_RAM_USAGE;
     g_ndsGx.vtxRam = GFX_VERTEX_RAM_USAGE;
 
@@ -834,7 +862,7 @@ void ndsWorldDraw(void)
     /* the draw distance follows the geometry engine's room: when the last frame filled it, the far end (and the fog
  * that hides it) comes in; when it had plenty left, it goes back out to the target */
     static int s_farPct = FAR_PERCENT;
-    int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
+    int hit = g_ndsGx.polyRam >= POLY_BUDGET - 24 || g_ndsGx.vtxRam > VERTEX_BUDGET - 200; /* the budget stops at POLY_BUDGET: "full" is just under it */
     if (hit) { if (s_farPct > 28) s_farPct -= 2; }
     else if (g_ndsGx.polyRam < POLY_BUDGET - 250 && g_ndsGx.vtxRam < 5000 && s_farPct < FAR_PERCENT) s_farPct++;
     g_ndsGx.farPct = s_farPct;
@@ -842,7 +870,7 @@ void ndsWorldDraw(void)
     if (far < 1024) far = 1024;
 
     /* parts and decorations that can be seen, nearest first (idx < nparts: a part, else decoration idx - nparts) */
-    static Cand cand[MAX_CAND];
+    static Cand cand[MAX_CAND], raw[MAX_CAND];
     unsigned nc = 0;
     const unsigned np = s_info->nparts, nd = s_decos ? s_info->ndecs : 0;
     const int *live = (const int *)g_objectStructArray; /* the game's live objects, 17 ints each: parts, then decorations */
@@ -868,15 +896,30 @@ void ndsWorldDraw(void)
         }
         int32_t vz;
         if (!sphereVisible(m, cx, cy, cz, ox, oy, oz, r, far, &vz)) continue;
-        if (nc < MAX_CAND) {
-            /* insertion sort by depth, nearest first */
-            unsigned k = nc++;
-            while (k > 0 && cand[k - 1].z > vz) { cand[k] = cand[k - 1]; k--; }
-            cand[k].z = vz;
-            cand[k].idx = (uint16_t)i;
+        if (nc < MAX_CAND) { /* collected unsorted; a counting sort by depth follows (the insertion sort cost O(n^2) moves) */
+            raw[nc].z = vz;
+            raw[nc].idx = (uint16_t)i;
+            nc++;
+        }
+    }
+    {   /* nearest first in 128 depth bins (order inside a bin is the file's) */
+        static unsigned bins[129];
+        for (int i = 0; i <= 128; i++) bins[i] = 0;
+        const uint32_t inv = (uint32_t)((128u << 16) / (uint32_t)(far > 0 ? far : 1)); /* one division */
+        for (unsigned i = 0; i < nc; i++) {
+            int b = raw[i].z <= 0 ? 0 : (int)(((uint32_t)raw[i].z * inv) >> 16);
+            if (b > 127) b = 127;
+            bins[b + 1]++;
+        }
+        for (int i = 0; i < 128; i++) bins[i + 1] += bins[i];
+        for (unsigned i = 0; i < nc; i++) {
+            int b = raw[i].z <= 0 ? 0 : (int)(((uint32_t)raw[i].z * inv) >> 16);
+            if (b > 127) b = 127;
+            cand[bins[b]++] = raw[i];
         }
     }
 
+    g_ndsGx.prof[1] = (int)(ndsTicks() - t0); /* culling and sorting */
     fogSetup(far);
     drawSky(m);
 
@@ -888,11 +931,13 @@ void ndsWorldDraw(void)
     /* the ground first: its depth is behind everything, so only the room it takes matters, and drawn last it was
      * the first thing the full vertex memory dropped */
     drawGround(m, cx, cy, cz, far, &verts, &faces);
+    g_ndsGx.prof[2] = (int)(ndsTicks() - t0);
     loadProjection(far + far / 2, 0);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     s_zBias = 6;
     loadProjection(far + far / 2, 0);
     drawRacers(far, &verts);
+    g_ndsGx.prof[3] = (int)(ndsTicks() - t0);
     s_zBias = 0;
     loadProjection(far + far / 2, 0);
 
@@ -945,6 +990,10 @@ void ndsWorldDraw(void)
                 } else {
                     c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
+                }
+                if (inStrip && slot[ti].tex == pTex && slot[ti].pal == pPal) {
+                    g_ndsGx.stripSame++;
+                    if (u[0] == pu3 && w[0] == pw3 && u[1] == pu2 && w[1] == pw2) g_ndsGx.stripUv++;
                 }
                 /* the previous face's slots 3 and 2 are this face's slots 0 and 1 (vertices 2k, 2k+1) */
                 if (inStrip && slot[ti].tex == pTex && slot[ti].pal == pPal && u[0] == pu3 && w[0] == pw3 &&
@@ -1033,14 +1082,17 @@ void ndsWorldDraw(void)
         }
     }
 
+    g_ndsGx.prof[4] = (int)(ndsTicks() - t0);
     drawObjects(far);
     drawHud();
+    g_ndsGx.prof[5] = (int)(ndsTicks() - t0);
 
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
     g_ndsGx.skipped = skipped;
 
     glFlush(0); /* swap at the next vertical blank */
+    g_ndsGx.prof[6] = (int)(ndsTicks() - t0);
 }
 
 void sr_consoleFrameReady(void)

@@ -68,6 +68,8 @@ uint32_t platform_get_time_ms(void)
     return (uint32_t)(((uint64_t)tick_timer_read() * 1000u) / TICKS_PER_SEC);
 }
 
+uint32_t ndsTicks(void) { return (uint32_t)tick_timer_read(); }
+
 void platform_sleep_ms(int ms)
 {
     if (ms <= 0) return;
@@ -109,21 +111,31 @@ void platform_frame(uint32_t frameStartMs)
         /* the touch screen flips the statistics page; the page is redrawn every 8 frames */
         static int page, wasTouch;
         const int touch = (keysHeld() & KEY_TOUCH) != 0;
-        if (touch && !wasTouch) { page ^= 1; s_frames |= 7u; s_frames++; } /* redraw at once */
+        if (touch && !wasTouch) { page = (page + 1) % 3; s_frames |= 7u; s_frames++; } /* redraw at once */
         wasTouch = touch;
         if ((s_frames & 7u) == 0) {
             const Player *p = g_playerBase;
             char l[7][32];
             if (page == 0) {
-                snprintf(l[0], 32, "[1/2] FPS %2d work %2dms", shownFps, shownWork);
+                snprintf(l[0], 32, "[1/3] FPS %2d work %2dms", shownFps, shownWork);
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
                 snprintf(l[2], 32, "track faces %d strip %d", g_ndsGx.faces, g_ndsGx.stripFaces);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
                 snprintf(l[6], 32, "touch = other page");
+            } else if (page == 2) {
+                const int *q = g_ndsGx.prof;
+#define TENTHS(t) (((t) * 3055) / 10000) /* ticks of 30.5 us -> tenths of a ms */
+                snprintf(l[0], 32, "[3/3] ms/10 (race frame)");
+                snprintf(l[1], 32, "work %d draw %d", shownWork * 10, TENTHS(q[6]));
+                snprintf(l[2], 32, "cull %d ground %d", TENTHS(q[1]), TENTHS(q[2] - q[1]));
+                snprintf(l[3], 32, "racers %d track %d", TENTHS(q[3] - q[2]), TENTHS(q[4] - q[3]));
+                snprintf(l[4], 32, "obj+hud %d flush %d", TENTHS(q[5] - q[4]), TENTHS(q[6] - q[5]));
+                snprintf(l[5], 32, "strip same %d uv %d", g_ndsGx.stripSame, g_ndsGx.stripUv);
+                snprintf(l[6], 32, "strip made %d", g_ndsGx.stripFaces);
             } else {
-                snprintf(l[0], 32, "[2/2] frame %u", s_frames);
+                snprintf(l[0], 32, "[2/3] frame %u", s_frames);
                 snprintf(l[1], 32, "trk %d lap %d pos %d", g_trackId, p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0);
                 snprintf(l[2], 32, "x%d z%d t%ds", p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0, g_raceElapsedSec);
                 snprintf(l[3], 32, "pages %d palettes %d", g_ndsGx.pages, g_ndsGx.pals);
@@ -135,11 +147,17 @@ void platform_frame(uint32_t frameStartMs)
             iprintf("\x1b[u");
         }
     }
-    const int elapsed = (int)(platform_get_time_ms() - frameStartMs);
-    if (elapsed < 33) {
-        platform_pump_events();
-        platform_sleep_ms(33 - elapsed);
-    }
+    /* The 30 Hz step is two vertical blanks (33.43 ms). Waiting "33 ms since the frame began" in whole vertical blanks
+     * landed on a third one whenever the work took more than a few ms (the menus ran at 21 fps with 4 ms of work), so
+     * the frames are paced on a deadline that advances 33.43 ms a frame and the wait ends at the nearest vertical
+     * blank. A frame that runs late restarts the deadline. */
+    static int32_t deadline; /* hundredths of a ms */
+    int32_t now = (int32_t)(platform_get_time_ms() * 100u);
+    if (deadline == 0) deadline = now;
+    deadline += 3343;
+    if (now > deadline + 3343) deadline = now;
+    platform_pump_events();
+    while ((now = (int32_t)(platform_get_time_ms() * 100u)) + 800 < deadline) swiWaitForVBlank();
 }
 
 /* ---------------------------------------------------------------------
