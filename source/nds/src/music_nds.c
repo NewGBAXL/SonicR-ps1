@@ -13,6 +13,7 @@
 #include <nds.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sonicr_functions.h"
@@ -39,6 +40,109 @@ static FILE *s_file;
 static uint32_t s_dataStart, s_loopStart, s_frames, s_frameAt;
 static int s_started; /* mmInit and the stream are up */
 
+
+/* ---- the sound effects: up to SFX_VOICES voices mixed into the same stream ----
+ * SFX.BNK (tools/nds/mkfx.py): IMA ADPCM samples at their own rates, kept in RAM. A voice steps through its sample at
+ * rate x freq / 22050 (the game's pitch: 22050 = as recorded), linearly interpolated, times its volume, added to the music.
+ * The calls come from the game in the main thread; the callback runs in the interrupt, so a voice changes under a
+ * critical section. */
+#define SFX_VOICES  8
+#define SFX_SLOTS   64
+#define SFX_RAM_CAP (400 * 1024) /* what the effects may take of the heap (the course arena needs its 560 KiB) */
+
+typedef struct {
+    const uint8_t *data; /* the coded nibbles after the first sample */
+    uint32_t samples;
+    uint16_t rate;
+    int16_t first;
+} SfxSample;
+
+typedef struct {
+    const SfxSample *smp;
+    uint32_t n;       /* samples decoded so far (the one in `cur`) */
+    uint32_t frac;    /* 16.16 position between prev and cur */
+    uint32_t step;    /* 16.16 samples per output sample */
+    int32_t prev, cur;
+    int pred, index;
+    int vol;          /* 0..256 */
+    int8_t slot;      /* the game's slot, -1 free */
+    uint8_t loop, active;
+    uint32_t serial;
+} SfxVoice;
+
+static const int16_t kIdxAdj[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+static const uint16_t kStep[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55,
+    60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
+    658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026,
+    4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385,
+    24623, 27086, 29794, 32767};
+
+static SfxSample s_smp[SFX_SLOTS];       /* by slot (shared samples point at the same data) */
+static SfxVoice s_sv[SFX_VOICES];
+static struct { uint16_t vol, gain, freq; uint8_t voiceMode, voiceLoop; int8_t voice; } s_sl[SFX_SLOTS];
+static uint32_t s_serial;
+static int s_sfxReady;
+static uint32_t s_sfxKb, s_sfxSlots;
+
+static void voiceRestart(SfxVoice *v)
+{
+    v->pred = v->smp->first;
+    v->index = 0;
+    v->cur = v->prev = v->smp->first;
+    v->n = 0;
+    v->frac = 0;
+}
+
+static inline int32_t voiceNext(SfxVoice *v) /* the next sample of the voice's sample; at the end: loops or stops */
+{
+    if (v->n + 1 >= v->smp->samples) {
+        if (!v->loop) { v->active = 0; return v->cur; }
+        voiceRestart(v);
+        return v->cur;
+    }
+    const uint32_t k = v->n; /* nibble k of the coded data */
+    const uint32_t code = (v->smp->data[k >> 1] >> ((k & 1) * 4)) & 15;
+    const int step = kStep[v->index];
+    int d = step >> 3;
+    if (code & 4) d += step;
+    if (code & 2) d += step >> 1;
+    if (code & 1) d += step >> 2;
+    v->pred += (code & 8) ? -d : d;
+    if (v->pred > 32767) v->pred = 32767;
+    if (v->pred < -32768) v->pred = -32768;
+    v->index += kIdxAdj[code & 7];
+    if (v->index < 0) v->index = 0;
+    if (v->index > 88) v->index = 88;
+    v->n++;
+    return v->pred;
+}
+
+/* adds the effects into `out` (stereo, `frames` samples) */
+static void mixSfx(int16_t *out, uint32_t frames)
+{
+    for (int i = 0; i < SFX_VOICES; i++) {
+        SfxVoice *v = &s_sv[i];
+        if (!v->active) continue;
+        for (uint32_t f = 0; f < frames && v->active; f++) {
+            const int32_t s = v->prev + (int32_t)(((int64_t)(v->cur - v->prev) * (int32_t)(v->frac >> 4)) >> 12);
+            const int32_t m = (s * v->vol) >> 8;
+            int32_t l = out[2 * f] + m, r = out[2 * f + 1] + m;
+            out[2 * f] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+            out[2 * f + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+            v->frac += v->step;
+            while (v->frac >= 65536 && v->active) {
+                v->frac -= 65536;
+                v->prev = v->cur;
+                v->cur = voiceNext(v);
+            }
+        }
+        if (!v->active && v->slot >= 0) {
+            if (s_sl[v->slot].voice == i) s_sl[v->slot].voice = -1;
+            v->slot = -1;
+        }
+    }
+}
+
 /* the maxmod stream callback, in the interrupt: `length` stereo samples of 16 bits */
 static mm_word streamCallback(mm_word length, mm_addr dest, mm_stream_formats format)
 {
@@ -61,6 +165,7 @@ static mm_word streamCallback(mm_word length, mm_addr dest, mm_stream_formats fo
         s_rd += have;
     }
     if (have < want) memset(out + have, 0, want - have);
+    if (s_sfxReady) mixSfx((int16_t *)out, length);
     return length;
 }
 
@@ -154,3 +259,158 @@ void sr_cdaHoldPop(int held)
     if (!held) s_hold = 0;
 }
 int RunningFromSlowMedia(void) { return 1; } /* an SD card: the loads hold the music (it would run dry anyway) */
+
+/* ---- the game's sound-effect calls (audio/sr_sound.h) ---- */
+static int pickVoice(int slot)
+{
+    if (s_sl[slot].voice >= 0 && s_sv[(int)s_sl[slot].voice].slot == slot) return s_sl[slot].voice; /* playing it again restarts */
+    int best = -1;
+    for (int i = 0; i < SFX_VOICES; i++)
+        if (!s_sv[i].active) return i;
+    for (int i = 0; i < SFX_VOICES; i++) /* none free: the oldest one-shot, else the oldest */
+        if (!s_sv[i].loop && (best < 0 || s_sv[i].serial < s_sv[best].serial)) best = i;
+    if (best < 0)
+        for (int i = 0; i < SFX_VOICES; i++)
+            if (best < 0 || s_sv[i].serial < s_sv[best].serial) best = i;
+    return best;
+}
+
+static uint32_t stepOf(int slot)
+{
+    const uint32_t f = s_sl[slot].voiceMode ? s_sl[slot].freq : 22050u;
+    return (uint32_t)(((uint64_t)s_smp[slot].rate * 65536u * f) / (22050u * (uint64_t)STREAM_RATE));
+}
+
+static int volOf(int slot) { return s_sl[slot].voiceMode ? s_sl[slot].gain : s_sl[slot].vol * 2; }
+
+void sr_sndInit(void)
+{
+    if (s_sfxReady) return;
+    for (int i = 0; i < SFX_SLOTS; i++) {
+        s_sl[i].vol = 128, s_sl[i].gain = 256, s_sl[i].freq = 22050, s_sl[i].voice = -1;
+    }
+    for (int i = 0; i < SFX_VOICES; i++) s_sv[i].slot = -1;
+    startStream();
+    FILE *f = fopen("SFX/SFX.BNK", "rb");
+    if (!f) { iprintf("sfx: no SFX/SFX.BNK\n"); return; }
+    uint8_t hdr[8 + SFX_SLOTS * 16];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr, "SRSF", 4) != 0) {
+        fclose(f);
+        iprintf("sfx: bad SFX.BNK\n");
+        return;
+    }
+    /* the most played first, so a short heap loses the rare ones */
+    static const uint8_t order[] = {0x1D, 0x20, 0x03, 0x04, 0x10, 0x15, 0x14, 0x18, 0x07, 0x08, 0x09, 0x0A, 0x0D, 0x02, 0x01,
+        0x00, 0x35, 0x36, 0x37, 0x1B, 0x22, 0x32, 0x33, 0x34, 0x1F, 0x21, 0x0E, 0x0F, 0x12, 0x13, 0x16, 0x1A, 0x24, 0x1C,
+        0x23, 0x27, 0x05, 0x06, 0x0B, 0x11, 0x1E, 0x2D};
+    uint32_t used = 0;
+    for (unsigned k = 0; k < sizeof(order); k++) {
+        const int slot = order[k];
+        const uint8_t *e = hdr + 8 + slot * 16;
+        uint32_t off, n, rate, first;
+        memcpy(&off, e, 4), memcpy(&n, e + 4, 4);
+        rate = e[8] | (uint32_t)e[9] << 8;
+        first = (uint16_t)(e[10] | e[11] << 8);
+        if (!off || n < 2) continue;
+        int shared = -1; /* an earlier slot with the same data */
+        for (int j = 0; j < SFX_SLOTS; j++)
+            if (s_smp[j].data && j != slot) {
+                const uint8_t *ej = hdr + 8 + j * 16;
+                uint32_t oj;
+                memcpy(&oj, ej, 4);
+                if (oj == off) { shared = j; break; }
+            }
+        SfxSample *sm = &s_smp[slot];
+        if (shared >= 0) {
+            *sm = s_smp[shared];
+        } else {
+            const uint32_t bytes = n / 2;
+            if (used + bytes > SFX_RAM_CAP) continue;
+            uint8_t *buf = (uint8_t *)malloc(bytes);
+            if (!buf) continue;
+            if (fseek(f, (long)off, SEEK_SET) != 0 || fread(buf, 1, bytes, f) != bytes) { free(buf); continue; }
+            used += bytes;
+            sm->data = buf;
+        }
+        sm->samples = n, sm->rate = (uint16_t)rate, sm->first = (int16_t)first;
+        s_sfxSlots++;
+    }
+    fclose(f);
+    s_sfxKb = used / 1024;
+    s_sfxReady = 1;
+    iprintf("sfx: %u slots, %u KiB\n", (unsigned)s_sfxSlots, (unsigned)s_sfxKb);
+}
+
+void sr_sndPlay(int slot, int loops)
+{
+    if (!s_sfxReady || slot < 0 || slot >= SFX_SLOTS || !s_smp[slot].data) return;
+    if (loops == 0) s_sl[slot].voiceMode = 0;
+    const int cs = enterCriticalSection();
+    const int i = pickVoice(slot);
+    SfxVoice *v = &s_sv[i];
+    if (v->active && v->slot >= 0 && v->slot != slot && s_sl[v->slot].voice == i) s_sl[v->slot].voice = -1;
+    v->active = 0;
+    v->smp = &s_smp[slot];
+    v->slot = (int8_t)slot;
+    v->loop = s_sl[slot].voiceMode && s_sl[slot].voiceLoop;
+    v->step = stepOf(slot);
+    v->vol = volOf(slot);
+    v->serial = ++s_serial;
+    voiceRestart(v);
+    s_sl[slot].voice = (int8_t)i;
+    v->active = 1;
+    leaveCriticalSection(cs);
+}
+
+void sr_sndHalt(int slot)
+{
+    if (!s_sfxReady) return;
+    const int cs = enterCriticalSection();
+    for (int i = 0; i < SFX_VOICES; i++)
+        if (s_sv[i].active && (slot < 0 || s_sv[i].slot == slot)) {
+            s_sv[i].active = 0;
+            if (s_sv[i].slot >= 0 && s_sl[s_sv[i].slot].voice == i) s_sl[s_sv[i].slot].voice = -1;
+            s_sv[i].slot = -1;
+        }
+    leaveCriticalSection(cs);
+}
+
+static void liveUpdate(int slot, int what) /* 0 volume, 1 pitch */
+{
+    const int i = s_sl[slot].voice;
+    if (!s_sfxReady || i < 0 || s_sv[i].slot != slot || !s_sv[i].active) return;
+    if (what == 0) s_sv[i].vol = volOf(slot);
+    else s_sv[i].step = stepOf(slot);
+}
+
+void sr_sndVolume(int slot, int volume)
+{
+    if (slot < 0 || slot >= SFX_SLOTS || volume < 0) return;
+    s_sl[slot].vol = (uint16_t)(volume > 128 ? 128 : volume);
+    if (!s_sl[slot].voiceMode) liveUpdate(slot, 0);
+}
+
+void sr_sndPan(int slot, int left, int right) { (void)slot; (void)left; (void)right; } /* the original plays centred */
+
+void sr_sndVoice(int slot, int freqHz, int gain256, int loop)
+{
+    if (slot < 0 || slot >= SFX_SLOTS) return;
+    s_sl[slot].voiceMode = 1;
+    s_sl[slot].voiceLoop = loop ? 1 : 0;
+    s_sl[slot].freq = (uint16_t)(freqHz > 0 && freqHz < 65536 ? freqHz : 22050);
+    s_sl[slot].gain = (uint16_t)(gain256 < 0 ? 0 : gain256 > 256 ? 256 : gain256);
+}
+
+void sr_sndVoiceFreq(int slot, int freqHz)
+{
+    if (slot < 0 || slot >= SFX_SLOTS || freqHz <= 0 || freqHz >= 65536) return;
+    s_sl[slot].freq = (uint16_t)freqHz;
+    if (s_sl[slot].voiceMode) liveUpdate(slot, 1);
+}
+
+void sr_sndVoiceGain(int slot, int gain256)
+{
+    if (slot < 0 || slot >= SFX_SLOTS) return;
+    s_sl[slot].gain = (uint16_t)(gain256 < 0 ? 0 : gain256 > 256 ? 256 : gain256);
+    if (s_sl[slot].voiceMode) liveUpdate(slot, 0);
+}

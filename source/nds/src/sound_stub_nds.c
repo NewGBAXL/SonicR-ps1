@@ -11,14 +11,6 @@
 /* ---- CD audio: music_nds.c ---- */
 
 /* ---- sound effects (the console's SPU voices) ---- */
-void sr_sndInit(void) {}
-void sr_sndHalt(int slot) { (void)slot; }
-void sr_sndPlay(int slot, int loops) { (void)slot; (void)loops; }
-void sr_sndPan(int slot, int left, int right) { (void)slot; (void)left; (void)right; }
-void sr_sndVolume(int slot, int volume) { (void)slot; (void)volume; }
-void sr_sndVoice(int slot, int freqHz, int gain256, int loop) { (void)slot; (void)freqHz; (void)gain256; (void)loop; }
-void sr_sndVoiceFreq(int slot, int freqHz) { (void)slot; (void)freqHz; }
-void sr_sndVoiceGain(int slot, int gain256) { (void)slot; (void)gain256; }
 void sr_sndClipLoad(int clip) { (void)clip; }
 void sr_sndClipPlay(void) {}
 void sr_sndClipStop(void) {}

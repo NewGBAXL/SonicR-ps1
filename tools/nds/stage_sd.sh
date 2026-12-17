@@ -16,7 +16,7 @@ set -e
 [ $# -ge 3 ] || { sed -n '2,15p' "$0"; exit 64; }
 PACKS=$1; DATA=$2; DEST=$3/sonicr; NODATA=$4
 [ -d "$PACKS" ] || { echo "no pack folder: $PACKS" >&2; exit 1; }
-mkdir -p "$DEST/SKY" "$DEST/CHR" "$DEST/MUSIC"
+mkdir -p "$DEST/SKY" "$DEST/CHR" "$DEST/MUSIC" "$DEST/SFX"
 n=0
 cp_all() { # dir pattern...
     local dir=$1; shift
@@ -31,6 +31,7 @@ cp_all() { # dir pattern...
 cp_all "" 'CRS?.PAK' 'TEX??.PAK'
 cp_all SKY 'SKY???.PAK'
 cp_all MUSIC 'MUSIC/TRK??.PCM'
+cp_all SFX 'SFX/SFX.BNK'
 cp_all CHR 'CHM?.PAK' 'CHR?.PAK' 'SHR.PAK' 'ICN?.PAK'
 echo "staged $n packs into $DEST"
 [ -f "$DEST/CRS1.PAK" ] || echo "warning: no CRS1.PAK staged" >&2

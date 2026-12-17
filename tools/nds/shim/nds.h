@@ -25,6 +25,9 @@ extern volatile uint16_t nds_shim_reg[16];
 #define KEY_TOUCH  (1 << 12)
 typedef struct { int px, py; } touchPosition;
 uint32_t keysDown(void);
+int enterCriticalSection(void);
+void leaveCriticalSection(int old);
+int iprintf(const char *fmt, ...);
 void touchRead(touchPosition *t);
 #define IRQ_VBLANK 1
 #define MODE_0_3D  0x10001

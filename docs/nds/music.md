@@ -18,3 +18,12 @@ Make the files (your own rip; nothing of it is committed):
     tools/nds/stage_sd.sh build/ps1data "/c/dev/Sonic R" /path/to/SD
 
 Needs ffmpeg (`pacman -S mingw-w64-x86_64-ffmpeg`) or python scipy for `.son` input.
+
+## Effects (N4, second part)
+
+`tools/nds/mkfx.py GAME_DATA_DIR build/ps1data/SFX` turns the install's `SOUND/SFX/*.WAV` into `SFX/SFX.BNK`: one IMA ADPCM
+sample per effect file (4 bits, the DS's own format, at the file's own rate; slots sharing a file share the sample). The
+game's sound calls (`sr_snd*`, audio/sr_sound.h) are mixed in software, 8 voices, into the music's stream callback
+(`music_nds.c`): the voice steps through its sample at rate x freq / 22050 (the game's pitch for the engines and rotor;
+22050 = as recorded), linear interpolation, volume 0-128 (one-shots) or 0-256 (pitched voices), centred as the original.
+The samples stay in RAM (about 400 KiB at most, the most played first). The replay commentary clips are not played yet.
