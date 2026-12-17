@@ -66,6 +66,14 @@ extern void RenderEnvMappedModel3D(int xOff, int yOff, int zBase,
 extern void R_ClearDepth(void);
 extern void RenderHiddenSubEntry(int worldX, int worldZ, int worldY);
 extern void DrawMinimapWidget(char *vpPlayer);
+#ifdef SONICR_NDS
+/* NDS: the minimap (1 background, 2 player dots) and the position ladder (3) go to the bottom screen: game/hud.c tags
+ * the quads with this group and the main screen's HUD skips them */
+extern int g_srHudGroup;
+#define SR_HUDGROUP(g) (g_srHudGroup = (g))
+#else
+#define SR_HUDGROUP(g) ((void)0)
+#endif
 extern int QueryTerrainHeight(int worldX, int worldZ, int minY);
 
 extern int g_glBackingWidth;
@@ -1367,6 +1375,7 @@ void DrawTimerAndStatus(int vpIndex)
      * directly to match the binary at 0x4D354B. */
     if (g_raceType == RACE_GP) {
         Player *vpPlayerPtr = &((Player *)g_playerBase)[vpIndex];
+        SR_HUDGROUP(3);
         for (int p = 0; p < 5; p++) {
             Player *rp = &((Player *)g_playerBase)[p];
             int racePos = rp->racePosition;                    /* P_INT(0x5A)>>16 = racePosition */
@@ -1396,6 +1405,7 @@ void DrawTimerAndStatus(int vpIndex)
                                  racePos * 0x10 + 0x90, 0xE0, 0x10, 8, VERTEX_WHITE);
             }
         }
+        SR_HUDGROUP(0);
     }
 
     /* ==== Block 3: 80x60 placement glyph — binary 0x4D3693-0x4D3716 ====
@@ -1661,7 +1671,9 @@ subMode2_loop_exit:
     /* Minimap widget — binary 0x4D3B15-0x4D3B3E */
     if (g_demoMode == DEMO_NONE && g_postRaceCameraMode == 0 &&
         g_minimapToggle != 0 && showTimer != 0) {
+        SR_HUDGROUP(1);
         DrawMinimapWidget((char *)vpPlayer);
+        SR_HUDGROUP(0);
     }
 }
 
@@ -1788,6 +1800,7 @@ void DrawMinimapWidget(char *vpPlayer)  /* EAX = current viewport's player point
     DrawTexturedQuad(mapX, mapY, 0x41200000, 0xC0, 0xA0,
                      g_tpageParallax1,
                      0x80, 0, 0x60, 0x50, VERTEX_WHITE);
+    SR_HUDGROUP(2);
 
     /* Phase 3: Per-track center coordinates and scale (0x4D27DE-0x4D2820) */
     int centerX = 0x2D37;   /* default: Island / City / Factory */

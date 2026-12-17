@@ -91,6 +91,8 @@ static int sr_ndsStackLeft(void);
 
 void platform_frame(uint32_t frameStartMs)
 {
+    static int s_subStarted;
+    if (!s_subStarted) s_subStarted = 1, ndsSubToGraphics(); /* the bottom screen starts as graphics; a touch shows the statistics */
     ndsMusicPump();
     ndsFrontDraw();
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
@@ -114,9 +116,15 @@ void platform_frame(uint32_t frameStartMs)
         /* the touch screen flips the statistics page; the page is redrawn every 8 frames */
         static int page, wasTouch;
         const int touch = (keysHeld() & KEY_TOUCH) != 0;
-        if (touch && !wasTouch) { page = (page + 1) % 3; s_frames |= 7u; s_frames++; } /* redraw at once */
+        /* graphics (the minimap and the ladder) -> statistics page 1 -> 2 -> 3 -> graphics */
+        if (touch && !wasTouch) {
+            if (ndsSubIsGraphics()) page = 0, ndsSubToConsole();
+            else if (page == 2) ndsSubToGraphics();
+            else page++;
+            s_frames |= 7u, s_frames++; /* redraw at once */
+        }
         wasTouch = touch;
-        if ((s_frames & 7u) == 0) {
+        if (!ndsSubIsGraphics() && (s_frames & 7u) == 0) {
             const Player *p = g_playerBase;
             char l[7][32];
             if (page == 0) {
@@ -152,6 +160,7 @@ void platform_frame(uint32_t frameStartMs)
             iprintf("\x1b[u");
         }
     }
+    ndsSubEndFrame();
     /* The 30 Hz step is two vertical blanks (33.43 ms). Waiting "33 ms since the frame began" in whole vertical blanks
      * landed on a third one whenever the work took more than a few ms (the menus ran at 21 fps with 4 ms of work), so
      * the frames are paced on a deadline that advances 33.43 ms a frame and the wait ends at the nearest vertical
@@ -317,12 +326,15 @@ uint8_t *sr_consoleCourseArena(uint32_t *bytes)
 /* The loading screen: the course load reads a few MB from the card in one call, so the top screen goes black first (the
  * menus' textures are overwritten by the course's) and the bottom screen says what is happening. The race's first frame
  * (ndsLoadingEnd, from the world renderer's bind) clears the message. */
+static int s_loadGfx;
 void ndsLoadingBegin(void)
 {
     glClearColor(0, 0, 0, 31);
     glFlush(0);
     swiWaitForVBlank();
     swiWaitForVBlank();
+    s_loadGfx = ndsSubIsGraphics();
+    ndsSubToConsole();
     iprintf("\x1b[s\x1b[9;9H\x1b[37;1mLOADING...\x1b[39;0m\x1b[10;5Hplease wait, reading the card\x1b[u");
     swiWaitForVBlank();
 }
@@ -330,6 +342,8 @@ void ndsLoadingBegin(void)
 void ndsLoadingEnd(void)
 {
     iprintf("\x1b[s\x1b[9;0H                                \x1b[10;0H                                \x1b[u");
+    if (s_loadGfx) ndsSubToGraphics();
+    s_loadGfx = 0;
 }
 
 /* The stop screen: the message on the bottom screen, then a halt. (The console's is a red screen.) */

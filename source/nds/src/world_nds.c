@@ -599,6 +599,7 @@ static void drawObjects(int32_t far)
 static void drawHud(void)
 {
     const int n = sr_hudFrame();
+    ndsSubHud(g_srHudQuads, g_srHudCount > 0 ? g_srHudCount : 0); /* the minimap and the position ladder: the bottom screen */
     if (n <= 0) return;
     MATRIX_CONTROL = GL_PROJECTION;
     MATRIX_IDENTITY = 0;
@@ -607,7 +608,7 @@ static void drawHud(void)
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
     for (int i = 0; i < g_srHudCount; i++) {
         const struct SrHudQuad *o = &g_srHudQuads[i];
-        if (o->x1 <= o->x0 || o->y1 <= o->y0) continue;
+        if (o->x1 <= o->x0 || o->y1 <= o->y0 || o->group) continue;
         const NdsTexSlot *ts = ndsHudTex(o->tpage, o->clut);
         if (!ts || !ts->tex) { g_srHudMiss++; continue; }
         GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(8);

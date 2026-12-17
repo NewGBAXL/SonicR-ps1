@@ -69,12 +69,12 @@ extern volatile uint32_t nds_shim_gfx[16];
 static inline uint32_t POLY_ALPHA(uint32_t n) { return n << 16; }
 static inline uint32_t POLY_ID(uint32_t n) { return n << 24; }
 enum { VRAM_A_LCD, VRAM_A_TEXTURE, VRAM_B_LCD, VRAM_B_TEXTURE, VRAM_C_LCD, VRAM_C_TEXTURE, VRAM_D_LCD, VRAM_D_TEXTURE,
-       VRAM_E_LCD, VRAM_E_TEX_PALETTE, VRAM_H_SUB_BG };
+       VRAM_E_LCD, VRAM_E_TEX_PALETTE, VRAM_H_SUB_BG, VRAM_I_SUB_BG_0x06208000 };
 extern uint16_t nds_shim_vram[4];
 #define VRAM_A ((uint16_t *)nds_shim_vram)
 #define VRAM_E ((uint16_t *)nds_shim_vram)
 void vramSetBankA(int); void vramSetBankB(int); void vramSetBankC(int); void vramSetBankD(int);
-void vramSetBankE(int); void vramSetBankH(int);
+void vramSetBankE(int); void vramSetBankH(int); void vramSetBankI(int);
 int glInit(void);
 void glEnable(int bits);
 void glAlphaFunc(int v);
@@ -87,4 +87,22 @@ typedef struct { int dummy; } PrintConsole;
 enum { BgType_Text4bpp = 0 };
 enum { BgSize_T_256x256 = 0 };
 void consoleInit(PrintConsole *c, int layer, int type, int size, int mapBase, int tileBase, bool main, bool gfx);
+/* ---- the bottom screen's bitmap (sub_nds.c) ---- */
+#define MODE_5_2D 0x10005
+void videoBgEnableSub(int layer);
+extern volatile uint16_t nds_shim_bg[16];
+extern uint16_t nds_shim_pal[256];
+extern uint16_t nds_shim_sub[8];
+#define BG_PALETTE_SUB nds_shim_pal
+#define BG_GFX_SUB nds_shim_sub
+#define BG_BMP8_256x256 0x4080
+#define BG_BMP_BASE(n) ((n) << 8)
+#define BG_PRIORITY(n) (n)
+#define REG_BG3CNT_SUB nds_shim_bg[0]
+#define REG_BG3PA_SUB  nds_shim_bg[1]
+#define REG_BG3PB_SUB  nds_shim_bg[2]
+#define REG_BG3PC_SUB  nds_shim_bg[3]
+#define REG_BG3PD_SUB  nds_shim_bg[4]
+#define REG_BG3X_SUB   (*(volatile int *)&nds_shim_bg[6])
+#define REG_BG3Y_SUB   (*(volatile int *)&nds_shim_bg[8])
 #endif

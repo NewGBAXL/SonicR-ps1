@@ -19,6 +19,9 @@
 #include "sonicr_functions.h"
 
 struct SrHudQuad g_srHudQuads[SR_HUD_QUADS];
+#ifdef SONICR_NDS
+int g_srHudGroup;
+#endif
 int g_srHudCount;
 
 uint32_t g_srHudMiss;
@@ -162,6 +165,9 @@ void DrawTexturedQuad(int xPos, int yPos, int depth, int width, int height, int 
     q->colour = ((color >> 17) & 0x7f) | ((color >> 9) & 0x7f) << 8 | ((color >> 1) & 0x7f) << 16;
     if ((color & 0xffffff) == 0xffffff) q->colour = 0x808080;
     q->depth = depth;
+#ifdef SONICR_NDS
+    q->group = (uint8_t)g_srHudGroup;
+#endif
 }
 
 struct SrIrisQuad g_srIris[SR_IRIS_QUADS];

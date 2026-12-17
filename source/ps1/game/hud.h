@@ -14,7 +14,13 @@ struct SrHudQuad {
     uint16_t w, h;            /* texels (256 fits) */
     uint32_t colour;          /* BGR, 0x808080 = the texel as it is */
     int32_t depth;            /* the game's float depth bits (positive: larger = farther) */
+#ifdef SONICR_NDS
+    uint8_t group;            /* 0 main screen, 1 minimap background, 2 minimap dots, 3 position ladder (bottom screen) */
+#endif
 };
+#ifdef SONICR_NDS
+extern int g_srHudGroup;
+#endif
 
 #define SR_HUD_QUADS 96
 extern struct SrHudQuad g_srHudQuads[SR_HUD_QUADS];

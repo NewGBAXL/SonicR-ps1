@@ -41,6 +41,8 @@ static uint16_t s_palOff[32768];         /* by CLUT word: palette byte offset / 
 
 static void frontInvalidate(int x, int y, int w, int h);
 
+unsigned g_ndsVramRev; /* counts uploads that changed texels or CLUTs (the bottom screen re-reads its sprites when it moves) */
+
 void ndsVramStore(const void *data, int x, int y, int w, int h)
 {
     int changed = 0; /* a front slot is marked only when the texels or the CLUT really differ (a tint re-sent as it was costs nothing) */
@@ -67,7 +69,7 @@ void ndsVramStore(const void *data, int x, int y, int w, int h)
             }
         }
     }
-    if (changed) frontInvalidate(x, y, w, h);
+    if (changed) { g_ndsVramRev++; frontInvalidate(x, y, w, h); }
 }
 
 /* the shadow row at (x, y) and how many halfwords it holds from there, or NULL */
@@ -79,6 +81,29 @@ static const uint16_t *shadowAt(int x, int y, int *room)
     if (crow < 0) return 0;
     *room = 320 - x;
     return &s_clut[crow][x];
+}
+
+/* One texel of a 4- or 8-bit page through its CLUT, from the shadow: bit 31 set and the 15-bit colour below it, or 0 for
+ * the PlayStation's transparent (a CLUT entry of exactly 0x0000). The bottom screen's sprites (sub_nds.c) read this. */
+uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v)
+{
+    const unsigned depth = (tpage >> 7) & 3;
+    const int px = (int)(tpage & 15) * 64, py = (tpage & 16) ? 256 : 0;
+    int room = 0;
+    unsigned idx;
+    if (depth == 0) {
+        const uint16_t *r = shadowAt(px + (u >> 2), py + v, &room);
+        if (!r || room < 1) return 0;
+        idx = (r[0] >> ((u & 3) * 4)) & 15u;
+    } else if (depth == 1) {
+        const uint16_t *r = shadowAt(px + (u >> 1), py + v, &room);
+        if (!r || room < 1) return 0;
+        idx = (r[0] >> ((u & 1) * 8)) & 255u;
+    } else
+        return 0;
+    const uint16_t *c = shadowAt((int)(clut & 63) * 16 + (int)idx, (int)(clut >> 6), &room);
+    if (!c || room < 1 || *c == 0) return 0;
+    return 0x80000000u | (*c & 0x7FFFu);
 }
 
 #define TEXTURE_BYTES (512 * 1024)

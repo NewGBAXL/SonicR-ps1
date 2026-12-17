@@ -54,7 +54,17 @@ const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers
 /* the front end (menus, title): front_nds.c draws g_srFront's list; its textures come from tex_nds.c */
 const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w15);  /* NULL until ndsFrontCommit converted it */
 int ndsFrontCommit(void);                                           /* convert the requested pages (waits a frame or two) */
+extern unsigned g_ndsVramRev;                                       /* uploads that changed texels / CLUTs so far */
+uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v);     /* bit 31 + 15-bit colour, or 0 transparent (4 / 8-bit pages) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
 void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
+
+/* the bottom screen (sub_nds.c): the race's minimap and position ladder, or the statistics console */
+struct SrHudQuad;
+void ndsSubToConsole(void);
+void ndsSubToGraphics(void);
+int ndsSubIsGraphics(void);
+void ndsSubHud(const struct SrHudQuad *q, int n);  /* a race frame's minimap and ladder (graphics mode) */
+void ndsSubEndFrame(void);                         /* after each frame: blanks the picture when no race drew it */
 
 #endif
