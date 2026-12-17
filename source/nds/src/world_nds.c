@@ -86,8 +86,10 @@ void ndsGxInit(void)
     vramSetBankE(VRAM_E_TEX_PALETTE);
 }
 
+extern void ndsLoadingEnd(void); /* platform_nds.c */
 static void bindCourse(const uint8_t *pack)
 {
+    ndsLoadingEnd();
     uint32_t size;
     s_info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
     s_parts = (const struct SrPart *)sr_packSection(pack, SRPK_ID('P', 'A', 'R', 'T'), &size);
@@ -810,6 +812,7 @@ void ndsWorldDraw(void)
     uint32_t gen = 0;
     const uint8_t *pack = sr_coursePack(&gen);
     if (!pack) return;
+    if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);
         s_gen = gen;

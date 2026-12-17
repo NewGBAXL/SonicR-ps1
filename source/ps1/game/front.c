@@ -304,10 +304,16 @@ static void bufPut(void) {}
  * the claimed arena is free, so the packs stream through all of it: each piece is one read through the CD's 4-sector
  * cache plus one straight read, and the per-read seek and pause dominate (UI.PAK: 78 reads of 4 sectors at a cold
  * boot with the 16 KiB buffer). The lists' 16 KiB buffer stays the fallback. */
+#ifdef SONICR_NDS
+/* no overlay on the DS: the stream buffer starts past the scene's room (SCENE_AT + SCENE_ROOM = 192 KiB) */
+#define SR_FRONT_END_PTR() ((uint8_t *)g_srFront + SCENE_AT + SCENE_ROOM)
+#else
 extern uint8_t __sr_front_end[]; /* front.ld */
+#define SR_FRONT_END_PTR() __sr_front_end
+#endif
 static uint8_t *streamBuf(uint32_t *room)
 {
-    uint8_t *const b = (uint8_t *)(((uintptr_t)__sr_front_end + 2047) & ~(uintptr_t)2047);
+    uint8_t *const b = (uint8_t *)(((uintptr_t)SR_FRONT_END_PTR() + 2047) & ~(uintptr_t)2047);
     if (s_arenaEnd && b + 4 * STREAM_ROOM <= s_arenaEnd) {
         *room = (uint32_t)(s_arenaEnd - b);
         return b;
@@ -463,8 +469,14 @@ static int findPage(const char *filename, int picture)
     return -1;
 }
 
+#ifdef SONICR_NDS
+extern void ndsLoadingBegin(void); /* platform_nds.c: a black frame and "LOADING" on the bottom screen */
+#endif
 void sr_frontRaceLoad(void)
 {
+#ifdef SONICR_NDS
+    ndsLoadingBegin();
+#endif
     s_raceLoad = 1;
     sr_racersDropMenu();
     sr_frontOverlayLost(); /* ui/overlay.c: the course takes the arena, the overlay's code with it */

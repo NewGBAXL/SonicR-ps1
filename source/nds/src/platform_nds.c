@@ -81,9 +81,12 @@ static unsigned s_frames; /* game frames run (counted by platform_frame; the deb
  * (source/sdl/twin/platform_twin.c). Nothing to yield to: no fiber. */
 extern void ndsMusicPump(void); /* music_nds.c: keeps the streaming ring full from the card */
 
+extern void ndsFrontDraw(void); /* front_nds.c: the menus' frame (nothing in a race) */
+
 void platform_frame(uint32_t frameStartMs)
 {
     ndsMusicPump();
+    ndsFrontDraw();
     /* Heartbeat on the sub screen (row 22): frames run and the game's clock; proves the loop is alive. */
 #ifndef NDS_ANY_WEATHER
     /* the test builds race in clear weather by day (rain and snow change the sky and the course pages) */
@@ -118,10 +121,10 @@ unsigned char s_keystate[256];
 /* N1b debug boot (plan D10): the menu presses that take the game from the title to a Grand Prix race on Resort Island
  * with Sonic, the PlayStation test logs' script (tests/ps1/inputs/basic_idle.txt: Start at frame 400, Jump at 500, 580
  * and 720; the race loop begins near frame 752). Real pad input is added on top, so the player takes over from the
- * countdown. Build with -DNDS_NO_AUTOSTART for the normal menus. */
+ * countdown. Build with -DNDS_AUTOSTART (and the course menu on the bottom screen) for that; the normal build plays the game's own menus. */
 static int s_course = 1; /* the track chosen on the bottom screen's menu (1-4) */
 
-#ifndef NDS_NO_AUTOSTART
+#ifdef NDS_AUTOSTART
 static unsigned short autoStartBits(void)
 {
     /* title -> Grand Prix -> character -> course: Start, Jump, Jump, then the cursor moves right once for each course
@@ -257,6 +260,24 @@ uint8_t *sr_consoleCourseArena(uint32_t *bytes)
     if (bytes) *bytes = NDS_COURSE_ARENA_BYTES;
     iprintf("course arena requested\n");
     return s_courseArena;
+}
+
+/* The loading screen: the course load reads a few MB from the card in one call, so the top screen goes black first (the
+ * menus' textures are overwritten by the course's) and the bottom screen says what is happening. The race's first frame
+ * (ndsLoadingEnd, from the world renderer's bind) clears the message. */
+void ndsLoadingBegin(void)
+{
+    glClearColor(0, 0, 0, 31);
+    glFlush(0);
+    swiWaitForVBlank();
+    swiWaitForVBlank();
+    iprintf("\x1b[s\x1b[9;9H\x1b[37;1mLOADING...\x1b[39;0m\x1b[10;5Hplease wait, reading the card\x1b[u");
+    swiWaitForVBlank();
+}
+
+void ndsLoadingEnd(void)
+{
+    iprintf("\x1b[s\x1b[9;0H                                \x1b[10;0H                                \x1b[u");
 }
 
 /* The stop screen: the message on the bottom screen, then a halt. (The console's is a red screen.) */

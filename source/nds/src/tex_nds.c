@@ -39,8 +39,11 @@ static unsigned s_nslot;
 static int32_t s_pageOff[128];           /* by (tpage & 31) | depth << 5: byte offset in texture VRAM, -1 none */
 static uint16_t s_palOff[32768];         /* by CLUT word: palette byte offset / 16, 0xFFFF none */
 
+static void frontInvalidate(int x, int y, int w, int h);
+
 void ndsVramStore(const void *data, int x, int y, int w, int h)
 {
+    frontInvalidate(x, y, w, h);
     const uint16_t *src = (const uint16_t *)data;
     for (int r = 0; r < h; r++) {
         int yy = y + r;
@@ -74,32 +77,61 @@ static const uint16_t *shadowAt(int x, int y, int *room)
 #define TEXTURE_BYTES (512 * 1024)
 
 static uint32_t s_texTop, s_palTop;
+static int s_owner; /* who laid out texture memory: 0 nobody, 1 the race (ndsTexBind), 2 the front end */
+
+/* copy a page's rows from the shadow to texture memory at `off` (wide halfwords a row, 256 rows) */
+static void fillPage(unsigned tpage, int off, unsigned wide)
+{
+    int x0 = (int)(tpage & 15) * 64, y0 = (int)((tpage >> 4) & 1) * 256;
+    uint8_t *dst = (uint8_t *)VRAM_A + off;
+    const int direct = ((tpage >> 7) & 3) == 2;
+    for (int y = 0; y < 256; y++) {
+        int room = 0;
+        const uint16_t *s = shadowAt(x0, y0 + y, &room);
+        if (s && room >= (int)wide) {
+            if (direct) { /* 15-bit: the DS needs the alpha bit to draw the texel */
+                uint16_t *d = (uint16_t *)(dst + y * wide * 2);
+                for (unsigned i = 0; i < wide; i++) d[i] = s[i] | 0x8000;
+            } else {
+                memcpy(dst + y * wide * 2, s, wide * 2);
+            }
+        } else {
+            memset(dst + y * wide * 2, 0, wide * 2);
+        }
+    }
+}
+
+static unsigned s_w15 = 256; /* texels a 15-bit page is made of (the picture's second half is 64) */
 
 static int allocPage(unsigned tpage)
 {
     unsigned depth = (tpage >> 7) & 3;
     unsigned key = (tpage & 31) | (depth << 5);
-    if (depth > 1) return -1;
+    if (depth > 2) return -1;
     if (s_pageOff[key] != -2) return s_pageOff[key];       /* -2 = not looked at yet */
-    unsigned wide = depth ? 128 : 64;                       /* halfwords a row */
+    unsigned wide = depth == 2 ? s_w15 : depth ? 128 : 64;  /* halfwords a row */
     unsigned size = wide * 2 * 256;
-    int x0 = (int)(tpage & 15) * 64, y0 = (int)((tpage >> 4) & 1) * 256;
+    int x0 = (int)(tpage & 15) * 64;
     if (x0 < SH_X0 || x0 + (int)wide > 1024 || s_texTop + size > TEXTURE_BYTES) {
         s_pageOff[key] = -1;
         g_ndsGx.texFail++;
         return -1;
     }
-    uint8_t *dst = (uint8_t *)VRAM_A + s_texTop;
-    for (int y = 0; y < 256; y++) {
-        int room = 0;
-        const uint16_t *s = shadowAt(x0, y0 + y, &room);
-        if (s && room >= (int)wide) memcpy(dst + y * wide * 2, s, wide * 2);
-        else memset(dst + y * wide * 2, 0, wide * 2);
-    }
+    fillPage(tpage, (int)s_texTop, wide);
     s_pageOff[key] = (int32_t)s_texTop;
     s_texTop += size;
     g_ndsGx.pages++;
     return s_pageOff[key];
+}
+
+static void fillPal(unsigned clut, unsigned depth, uint32_t top)
+{
+    unsigned n = depth ? 256 : 16;
+    int x = (int)(clut & 63) * 16, y = (int)(clut >> 6);
+    int room = 0;
+    const uint16_t *s = shadowAt(x, y, &room);
+    uint16_t *dst = (uint16_t *)((uint8_t *)VRAM_E + top);
+    for (unsigned i = 0; i < n; i++) dst[i] = (s && (int)i < room) ? (uint16_t)(s[i] & 0x7FFF) : 0;
 }
 
 static int allocPalette(unsigned clut, unsigned depth)
@@ -109,11 +141,7 @@ static int allocPalette(unsigned clut, unsigned depth)
     unsigned align = depth ? 512 : 32;
     uint32_t top = (s_palTop + align - 1) & ~(align - 1);
     if (top + n * 2 > 64 * 1024) { s_palOff[clut] = 0xFFFF; return -1; }
-    int x = (int)(clut & 63) * 16, y = (int)(clut >> 6);
-    int room = 0;
-    const uint16_t *s = shadowAt(x, y, &room);
-    uint16_t *dst = (uint16_t *)((uint8_t *)VRAM_E + top);
-    for (unsigned i = 0; i < n; i++) dst[i] = (s && (int)i < room) ? (uint16_t)(s[i] & 0x7FFF) : 0;
+    fillPal(clut, depth, top);
     s_palOff[clut] = (uint16_t)(top / 16);
     s_palTop = top + n * 2;
     g_ndsGx.pals++;
@@ -135,6 +163,12 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     out->tex = 0;
     out->pal = 0;
     int page = allocPage(tpage);
+    if (depth == 2) { /* 15-bit direct colour (the menus' pictures): format 7, no palette */
+        if (page < 0) return;
+        out->tex = (unsigned)(page >> 3) | ((s_w15 == 256 ? 5u : s_w15 == 128 ? 4u : 3u) << 20) | (5u << 23) | (7u << 26);
+        out->pal = 0;
+        return;
+    }
     int pal = depth <= 1 ? allocPalette(clut, depth) : -1;
     if (page < 0 || pal < 0) return;
     /* 256 x 256 texels (size code 5), 16 colours = format 3, 256 colours = format 4. The DS can make index 0 transparent
@@ -160,6 +194,7 @@ int ndsTexBind(const uint8_t *pack)
     for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
     s_texTop = s_palTop = 0;
+    s_owner = 1;
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = 0;
 
     /* the banks are written as plain memory, then handed to the 3D engine */
@@ -241,3 +276,117 @@ const NdsTexSlot *ndsSkyTex(void) { return &s_skyTex; }
 
 const NdsTexSlot *ndsGroundSlots(void) { return s_groundTex; }
 const NdsTexSlot *ndsLodSlots(void) { return s_lodTex; }
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * The front end (menus, title): pages and palettes are converted when a frame's list names them (ndsFrontTex), all
+ * at once in ndsFrontCommit. The 3D engine reads texture memory while a frame is being drawn, so the commit swaps an
+ * empty frame in and waits it out before the banks are written (a page's first frame costs two). An upload to a
+ * page or CLUT that a slot uses (a tint) marks the slot to be copied again, in place.
+ * --------------------------------------------------------------------------------------------------------------- */
+#define FS_MAX 64
+enum { FS_FREE, FS_PENDING, FS_READY, FS_DIRTY };
+static struct { uint16_t tpage, clut, w; uint8_t state; NdsTexSlot s; } s_fs[FS_MAX];
+static unsigned s_nfs;
+static unsigned s_nPending;
+
+static void frontReset(void)
+{
+    for (unsigned i = 0; i < 128; i++) s_pageOff[i] = -2;
+    for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
+    s_texTop = s_palTop = 0;
+    s_nfs = s_nPending = 0;
+    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = 0;
+    s_owner = 2;
+}
+
+static int overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
+{
+    return ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+}
+
+static void frontInvalidate(int x, int y, int w, int h)
+{
+    if (s_owner != 2) return;
+    for (unsigned i = 0; i < s_nfs; i++) {
+        if (s_fs[i].state != FS_READY) continue;
+        const unsigned depth = (s_fs[i].tpage >> 7) & 3;
+        const int wide = depth == 2 ? s_fs[i].w : depth ? 128 : 64;
+        const int px = (int)(s_fs[i].tpage & 15) * 64, py = (int)((s_fs[i].tpage >> 4) & 1) * 256;
+        int hit = overlap(x, y, w, h, px, py, wide, 256);
+        if (!hit && depth < 2)
+            hit = overlap(x, y, w, h, (int)(s_fs[i].clut & 63) * 16, (int)(s_fs[i].clut >> 6), depth ? 256 : 16, 1);
+        if (hit) { s_fs[i].state = FS_DIRTY; s_nPending++; }
+    }
+}
+
+int ndsTexTaken(void)
+{
+    return s_owner == 2;
+}
+
+/* the slot of a front page (4-bit, 8-bit, or 15-bit `w` texels wide), or NULL: not converted yet or did not fit */
+const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w)
+{
+    if (s_owner != 2) frontReset();
+    const unsigned depth = (tpage >> 7) & 3;
+    if (depth == 2) clut = 0;
+    else w = 0;
+    for (unsigned i = 0; i < s_nfs; i++)
+        if (s_fs[i].tpage == tpage && s_fs[i].clut == clut && s_fs[i].w == w)
+            return s_fs[i].state == FS_READY && s_fs[i].s.tex ? &s_fs[i].s : 0;
+    if (s_nfs == FS_MAX) return 0;
+    s_fs[s_nfs].tpage = (uint16_t)tpage, s_fs[s_nfs].clut = (uint16_t)clut, s_fs[s_nfs].w = (uint16_t)w;
+    s_fs[s_nfs].state = FS_PENDING;
+    s_fs[s_nfs].s.tex = 0;
+    s_nfs++, s_nPending++;
+    return 0;
+}
+
+static void frontConvert(unsigned i)
+{
+    const unsigned tpage = s_fs[i].tpage, depth = (tpage >> 7) & 3;
+    s_w15 = s_fs[i].w ? s_fs[i].w : 256;
+    if (s_fs[i].state == FS_DIRTY) { /* copy again where it lives */
+        const unsigned key = (tpage & 31) | (depth << 5);
+        if (s_pageOff[key] >= 0) fillPage(tpage, s_pageOff[key], depth == 2 ? s_w15 : depth ? 128 : 64);
+        if (depth < 2 && s_palOff[s_fs[i].clut] < 0xFFFE) fillPal(s_fs[i].clut, depth, (uint32_t)s_palOff[s_fs[i].clut] * 16);
+    }
+    makeSlot(tpage, s_fs[i].clut, &s_fs[i].s);
+    s_fs[i].state = FS_READY;
+}
+
+/* convert what ndsFrontTex was asked for; 1 when texture memory was written (the caller has no frame in flight) */
+int ndsFrontCommit(void)
+{
+    if (s_owner != 2 || !s_nPending) return 0;
+    glFlush(0);
+    swiWaitForVBlank();
+    swiWaitForVBlank();
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    vramSetBankE(VRAM_E_LCD);
+    const int fail = g_ndsGx.texFail;
+    for (unsigned i = 0; i < s_nfs; i++)
+        if (s_fs[i].state == FS_PENDING || s_fs[i].state == FS_DIRTY) frontConvert(i);
+    if (g_ndsGx.texFail != fail) { /* memory ran out (earlier pages are dead weight): lay everything out again */
+        unsigned n = s_nfs;
+        static struct { uint16_t tpage, clut, w; } keep[FS_MAX];
+        for (unsigned i = 0; i < n; i++) keep[i].tpage = s_fs[i].tpage, keep[i].clut = s_fs[i].clut, keep[i].w = s_fs[i].w;
+        frontReset();
+        for (unsigned i = 0; i < n; i++) {
+            s_fs[i].tpage = keep[i].tpage, s_fs[i].clut = keep[i].clut, s_fs[i].w = keep[i].w;
+            frontConvert(i);
+        }
+        s_nfs = n;
+    }
+    s_nPending = 0;
+    g_ndsGx.texKb = (int)(s_texTop >> 10);
+    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankB(VRAM_B_TEXTURE);
+    vramSetBankC(VRAM_C_TEXTURE);
+    vramSetBankD(VRAM_D_TEXTURE);
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    return 1;
+}

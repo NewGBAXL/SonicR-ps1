@@ -10,13 +10,14 @@
 # Layout (what source/ps1/game/sr_course.c and the other loaders open, relative to fat:/sonicr):
 #   CRSn.PAK TEXnX.PAK            at the root
 #   SKY/SKYnTW.PAK                the skies
+#   UI/  UI.PAK UI_<LANG>.PAK FRONT.PAK FRTEX.PAK TITLE.PAK RES?.PAK RTX??.PAK   the menus (srconv.py ui)
 #   CHR/ CHM?.PAK CHR?.PAK SHR.PAK ICN?.PAK   the racers and the shared pages
 # Nothing here is committed to the repository: game data and converted packs stay on your machine.
 set -e
 [ $# -ge 3 ] || { sed -n '2,15p' "$0"; exit 64; }
 PACKS=$1; DATA=$2; DEST=$3/sonicr; NODATA=$4
 [ -d "$PACKS" ] || { echo "no pack folder: $PACKS" >&2; exit 1; }
-mkdir -p "$DEST/SKY" "$DEST/CHR" "$DEST/MUSIC" "$DEST/SFX"
+mkdir -p "$DEST/SKY" "$DEST/CHR" "$DEST/UI" "$DEST/MUSIC" "$DEST/SFX"
 n=0
 cp_all() { # dir pattern...
     local dir=$1; shift
@@ -32,9 +33,11 @@ cp_all "" 'CRS?.PAK' 'TEX??.PAK'
 cp_all SKY 'SKY???.PAK'
 cp_all MUSIC 'MUSIC/TRK??.PCM'
 cp_all SFX 'SFX/SFX.BNK'
+cp_all UI 'UI.PAK' 'UI_???.PAK' FRONT.PAK FRTEX.PAK TITLE.PAK 'RES?.PAK' 'RTX??.PAK'
 cp_all CHR 'CHM?.PAK' 'CHR?.PAK' 'SHR.PAK' 'ICN?.PAK'
 echo "staged $n packs into $DEST"
 [ -f "$DEST/CRS1.PAK" ] || echo "warning: no CRS1.PAK staged" >&2
+[ -f "$DEST/UI/UI.PAK" ] || echo "warning: no UI/UI.PAK (run: srconv.py ui)" >&2
 [ -f "$DEST/CHR/SHR.PAK" ] || echo "warning: no CHR/SHR.PAK (run: srconv.py chars)" >&2
 
 if [ "$NODATA" != "--no-data" ]; then

@@ -44,4 +44,11 @@ const NdsTexSlot *ndsMiscTex(unsigned page, unsigned cell);         /* objects' 
 const NdsTexSlot *ndsHudTex(unsigned tpage, unsigned clut);          /* the race HUD's pages, or NULL */
 const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers' shared pages 0 / 1 */
 
+
+/* the front end (menus, title): front_nds.c draws g_srFront's list; its textures come from tex_nds.c */
+const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w15);  /* NULL until ndsFrontCommit converted it */
+int ndsFrontCommit(void);                                           /* convert the requested pages (waits a frame or two) */
+int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
+void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
+
 #endif
