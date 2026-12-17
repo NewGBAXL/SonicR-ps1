@@ -18,6 +18,10 @@
 
 #include "sonicr_functions.h"
 
+#ifndef iprintf
+#define iprintf printf /* BlocksDS's picolibc has no iprintf (as in platform_nds.c) */
+#endif
+
 #define RING_BYTES  (64 * 1024) /* half a second of audio */
 #define READ_BYTES  (8 * 1024)
 #define STREAM_RATE 32768
