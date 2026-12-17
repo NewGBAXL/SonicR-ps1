@@ -90,7 +90,7 @@ def main():
         return 1
     files = {n.upper(): os.path.join(sfx, n) for n in os.listdir(sfx)}
     table = slot_table()
-    blobs, where, entries, pos = [], {}, [(0, 0, 0, 0)] * 64, 8 + 64 * 16
+    blobs, where, entries, pos = [], {}, [(0, 0, 0, 0)] * 64, 12 + 64 * 16
     for slot in sorted(table):
         name = table[slot]
         if name not in files:

@@ -297,7 +297,7 @@ void sr_sndInit(void)
     startStream();
     FILE *f = fopen("SFX/SFX.BNK", "rb");
     if (!f) { iprintf("sfx: no SFX/SFX.BNK\n"); return; }
-    uint8_t hdr[8 + SFX_SLOTS * 16];
+    uint8_t hdr[12 + SFX_SLOTS * 16]; /* "SRSF", version, slot count, then the slot entries */
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr, "SRSF", 4) != 0) {
         fclose(f);
         iprintf("sfx: bad SFX.BNK\n");
@@ -310,7 +310,7 @@ void sr_sndInit(void)
     uint32_t used = 0;
     for (unsigned k = 0; k < sizeof(order); k++) {
         const int slot = order[k];
-        const uint8_t *e = hdr + 8 + slot * 16;
+        const uint8_t *e = hdr + 12 + slot * 16;
         uint32_t off, n, rate, first;
         memcpy(&off, e, 4), memcpy(&n, e + 4, 4);
         rate = e[8] | (uint32_t)e[9] << 8;
@@ -319,7 +319,7 @@ void sr_sndInit(void)
         int shared = -1; /* an earlier slot with the same data */
         for (int j = 0; j < SFX_SLOTS; j++)
             if (s_smp[j].data && j != slot) {
-                const uint8_t *ej = hdr + 8 + j * 16;
+                const uint8_t *ej = hdr + 12 + j * 16;
                 uint32_t oj;
                 memcpy(&oj, ej, 4);
                 if (oj == off) { shared = j; break; }
