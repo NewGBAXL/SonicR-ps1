@@ -819,6 +819,7 @@ void ndsWorldDraw(void)
     }
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 
+    g_ndsGx.stripFaces = 0;
     g_ndsGx.polyRam = GFX_POLYGON_RAM_USAGE;
     g_ndsGx.vtxRam = GFX_VERTEX_RAM_USAGE;
 
@@ -907,20 +908,25 @@ void ndsWorldDraw(void)
             loadMat(rv, rv, -cx, -cy, -cz);
             const int fading = s_fogOn && cand[c].z + (int32_t)p->radius > s_fog0;
             const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
-            GFX_BEGIN = 1; /* quads */
+            /* Faces of a part are the two edges (vertices 2k, 2k+1) and (2k+2, 2k+3) of a strip. When a face's far edge
+             * carries the next face's near edge (same texture, same texel corners, same colours) the pair is a quad
+             * strip: 2 vertices a face instead of 4. Anything that breaks the run (a skipped face, another texture,
+             * UVs that restart: tiled road) starts a new strip; a lone face is a strip of one quad. */
+            int inStrip = 0;
+            uint32_t pTex = 0, pPal = 0, pc2 = 0, pc3 = 0;
+            int pu2 = 0, pw2 = 0, pu3 = 0, pw3 = 0;
             for (unsigned k = 0; k < p->fcount; k++, f++) {
                 if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); break; }
                 unsigned ti = f->tref;
-                if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                if (ti >= slotCount || !slot[ti].tex) { skipped++; inStrip = 0; continue; }
                 const struct SrVertex *q0 = &v[2 * k], *q1 = &v[2 * k + 1], *q2 = &v[2 * k + 3], *q3 = &v[2 * k + 2];
                 int32_t z0 = 0, z1 = 0, z2 = 0, z3 = 0;
                 if (fading) {
                     z0 = zOf(&zr, q0->x, q0->y, q0->z); z1 = zOf(&zr, q1->x, q1->y, q1->z);
                     z2 = zOf(&zr, q2->x, q2->y, q2->z); z3 = zOf(&zr, q3->x, q3->y, q3->z);
                     int32_t zmin = z0 < z1 ? z0 : z1; if (z2 < zmin) zmin = z2; if (z3 < zmin) zmin = z3;
-                    if (zmin > s_fog1) continue; /* wholly past the fog end */
+                    if (zmin > s_fog1) { inStrip = 0; continue; } /* wholly past the fog end */
                 }
-                bindTex(&slot[ti]);
                 int u[4], w[4];
                 texCorners(&s_tref[ti], 4, u, w);
                 uint32_t c0, c1, c2, c3;
@@ -935,11 +941,25 @@ void ndsWorldDraw(void)
                     c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
                 }
-                vtx(q0, c0, u[0], w[0]);
-                vtx(q1, c1, u[1], w[1]);
-                vtx(q2, c2, u[2], w[2]);
-                vtx(q3, c3, u[3], w[3]);
-                verts += 4;
+                /* the previous face's slots 3 and 2 are this face's slots 0 and 1 (vertices 2k, 2k+1) */
+                if (inStrip && slot[ti].tex == pTex && slot[ti].pal == pPal && u[0] == pu3 && w[0] == pw3 &&
+                    u[1] == pu2 && w[1] == pw2 && c0 == pc3 && c1 == pc2) {
+                    vtx(q3, c3, u[3], w[3]);
+                    vtx(q2, c2, u[2], w[2]);
+                    verts += 2;
+                    g_ndsGx.stripFaces++;
+                } else {
+                    bindTex(&slot[ti]);
+                    GFX_BEGIN = 3; /* quad strip: vertices 0 1 2 3 are the quad's 0 1 3 2 */
+                    vtx(q0, c0, u[0], w[0]);
+                    vtx(q1, c1, u[1], w[1]);
+                    vtx(q3, c3, u[3], w[3]);
+                    vtx(q2, c2, u[2], w[2]);
+                    verts += 4;
+                }
+                inStrip = 1;
+                pTex = slot[ti].tex, pPal = slot[ti].pal;
+                pc2 = c2, pc3 = c3, pu2 = u[2], pw2 = w[2], pu3 = u[3], pw3 = w[3];
                 faces++;
             }
             GFX_END = 0;

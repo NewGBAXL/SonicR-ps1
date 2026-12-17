@@ -43,7 +43,7 @@ static void frontInvalidate(int x, int y, int w, int h);
 
 void ndsVramStore(const void *data, int x, int y, int w, int h)
 {
-    frontInvalidate(x, y, w, h);
+    int changed = 0; /* a front slot is marked only when the texels or the CLUT really differ (a tint re-sent as it was costs nothing) */
     const uint16_t *src = (const uint16_t *)data;
     for (int r = 0; r < h; r++) {
         int yy = y + r;
@@ -51,16 +51,23 @@ void ndsVramStore(const void *data, int x, int y, int w, int h)
         const uint16_t *row = src + (size_t)r * (unsigned)w;
         int a = x < SH_X0 ? SH_X0 : x;
         int b = x + w > SH_X0 + SH_W ? SH_X0 + SH_W : x + w;
-        if (a < b) memcpy(&s_vram[yy][a - SH_X0], row + (a - x), (size_t)(b - a) * 2);
+        if (a < b) {
+            changed |= memcmp(&s_vram[yy][a - SH_X0], row + (a - x), (size_t)(b - a) * 2) != 0;
+            memcpy(&s_vram[yy][a - SH_X0], row + (a - x), (size_t)(b - a) * 2);
+        }
         if (x < 320) {
             int crow = (yy >= 240 && yy < 256) ? yy - 240 : (yy >= 496) ? 16 + yy - 496 : -1;
             if (crow >= 0) {
                 int e = x + w > 320 ? 320 : x + w;
                 int s = x < 0 ? 0 : x;
-                if (s < e) memcpy(&s_clut[crow][s], row + (s - x), (size_t)(e - s) * 2);
+                if (s < e) {
+                    changed |= memcmp(&s_clut[crow][s], row + (s - x), (size_t)(e - s) * 2) != 0;
+                    memcpy(&s_clut[crow][s], row + (s - x), (size_t)(e - s) * 2);
+                }
             }
         }
     }
+    if (changed) frontInvalidate(x, y, w, h);
 }
 
 /* the shadow row at (x, y) and how many halfwords it holds from there, or NULL */
@@ -359,9 +366,15 @@ static void frontConvert(unsigned i)
 int ndsFrontCommit(void)
 {
     if (s_owner != 2 || !s_nPending) return 0;
-    glFlush(0);
-    swiWaitForVBlank();
-    swiWaitForVBlank();
+    int fresh = 0;
+    for (unsigned i = 0; i < s_nfs; i++) fresh |= s_fs[i].state == FS_PENDING;
+    if (fresh) { /* a new page: nothing may be reading texture memory (an empty frame, then two vertical blanks) */
+        glFlush(0);
+        swiWaitForVBlank();
+        swiWaitForVBlank();
+    } else {     /* only copies in place (a tint): the rasteriser is idle in the vertical blank, and the copy is short */
+        swiWaitForVBlank();
+    }
     vramSetBankA(VRAM_A_LCD);
     vramSetBankB(VRAM_B_LCD);
     vramSetBankC(VRAM_C_LCD);
