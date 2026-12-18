@@ -51,6 +51,7 @@ static int s_started; /* mmInit and the stream are up */
  * The calls come from the game in the main thread; the callback runs in the interrupt, so a voice changes under a
  * critical section. */
 #define SFX_VOICES  8
+#define SFX_FAR_VOL 20 /* of 256: a looping voice quieter than this (about -22 dB) is skipped by the mixer (user, 2026-12-18) */
 #define SFX_SLOTS   64
 #define SFX_RAM_CAP (400 * 1024) /* what the effects may take of the heap (the course arena needs its 560 KiB) */
 
@@ -150,6 +151,7 @@ static void mixSfx(int16_t *out, uint32_t frames)
     for (int i = 0; i < SFX_VOICES; i++) {
         SfxVoice *v = &s_sv[i];
         if (!v->active) continue;
+        if (v->loop && v->vol < SFX_FAR_VOL) continue; /* a looping effect that is far away (the other racers' engines) is not stepped at all: it stands still and goes on where it stopped */
         if (!any) memset(acc, 0, frames * sizeof acc[0]), any = 1;
         const uint8_t *const data = v->smp->data;
         const uint32_t ns = v->smp->samples;
