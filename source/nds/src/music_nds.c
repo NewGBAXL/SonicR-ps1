@@ -121,29 +121,81 @@ static inline int32_t voiceNext(SfxVoice *v) /* the next sample of the voice's s
     return v->pred;
 }
 
-/* adds the effects into `out` (stereo, `frames` samples) */
+/* The ADPCM step's difference for every (index, code & 7): what voiceNext computed with three branches per sample. */
+static int32_t s_diff[89 * 8];
+static int s_diffReady;
+static void buildDiff(void)
+{
+    for (int i = 0; i < 89; i++)
+        for (int c = 0; c < 8; c++) {
+            const int step = kStep[i];
+            int d = step >> 3;
+            if (c & 4) d += step;
+            if (c & 2) d += step >> 1;
+            if (c & 1) d += step >> 2;
+            s_diff[i * 8 + c] = d;
+        }
+    s_diffReady = 1;
+}
+
+/* adds the effects into `out` (stereo, `frames` samples). Each voice is stepped with its state in locals into one mono
+ * 32-bit sum (this ran in the interrupt at up to 8 ms a block with eight voices: the state lived in memory, every voice
+ * clamped both channels every sample); the sum is added to the music and clamped once. */
 static void mixSfx(int16_t *out, uint32_t frames)
 {
+    static int32_t acc[BLOCK_SAMPLES];
+    if (!s_diffReady) buildDiff();
+    if (frames > BLOCK_SAMPLES) frames = BLOCK_SAMPLES;
+    int any = 0;
     for (int i = 0; i < SFX_VOICES; i++) {
         SfxVoice *v = &s_sv[i];
         if (!v->active) continue;
-        for (uint32_t f = 0; f < frames && v->active; f++) {
-            const int32_t s = v->prev + (((v->cur - v->prev) * (int32_t)(v->frac >> 4)) >> 12); /* 16 bits x 12 bits: 32-bit product */
-            const int32_t m = (s * v->vol) >> 8;
-            int32_t l = out[2 * f] + m, r = out[2 * f + 1] + m;
-            out[2 * f] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
-            out[2 * f + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
-            v->frac += v->step;
-            while (v->frac >= 65536 && v->active) {
-                v->frac -= 65536;
-                v->prev = v->cur;
-                v->cur = voiceNext(v);
+        if (!any) memset(acc, 0, frames * sizeof acc[0]), any = 1;
+        const uint8_t *const data = v->smp->data;
+        const uint32_t ns = v->smp->samples;
+        const int32_t first = v->smp->first;
+        const uint32_t stepOut = v->step;
+        const int32_t vol = v->vol;
+        const int loop = v->loop;
+        uint32_t n = v->n, frac = v->frac;
+        int32_t prev = v->prev, cur = v->cur;
+        int pred = v->pred, index = v->index, active = 1;
+        for (uint32_t f = 0; f < frames && active; f++) {
+            const int32_t sm = prev + (((cur - prev) * (int32_t)(frac >> 4)) >> 12); /* 16 bits x 12 bits */
+            acc[f] += (sm * vol) >> 8;
+            frac += stepOut;
+            while (frac >= 65536 && active) {
+                frac -= 65536;
+                prev = cur;
+                if (n + 1 >= ns) {
+                    if (!loop) { active = 0; break; }
+                    pred = first, index = 0, cur = prev = first, n = 0, frac = 0; /* voiceRestart */
+                    break;
+                }
+                const uint32_t code = (data[n >> 1] >> ((n & 1) * 4)) & 15;
+                const int32_t d = s_diff[index * 8 + (code & 7)];
+                pred += (code & 8) ? -d : d;
+                if (pred > 32767) pred = 32767;
+                if (pred < -32768) pred = -32768;
+                index += kIdxAdj[code & 7];
+                if (index < 0) index = 0;
+                if (index > 88) index = 88;
+                n++;
+                cur = pred;
             }
         }
+        v->n = n, v->frac = frac, v->prev = prev, v->cur = cur, v->pred = pred, v->index = index, v->active = (uint8_t)active;
         if (!v->active && v->slot >= 0) {
             if (s_sl[v->slot].voice == i) s_sl[v->slot].voice = -1;
             v->slot = -1;
         }
+    }
+    if (!any) return;
+    for (uint32_t f = 0; f < frames; f++) {
+        const int32_t m = acc[f];
+        int32_t l = out[2 * f] + m, r = out[2 * f + 1] + m;
+        out[2 * f] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+        out[2 * f + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
     }
 }
 
