@@ -83,6 +83,23 @@ static const uint16_t *shadowAt(int x, int y, int *room)
     return &s_clut[crow][x];
 }
 
+/* the raw 8-bit index of a texel of an 8-bit page (or -1), and a CLUT entry as the PlayStation's 15-bit colour */
+int ndsTexIndex(unsigned tpage, int u, int v)
+{
+    if (((tpage >> 7) & 3) != 1) return -1;
+    int room = 0;
+    const uint16_t *r = shadowAt((int)(tpage & 15) * 64 + (u >> 1), ((tpage & 16) ? 256 : 0) + v, &room);
+    if (!r || room < 1) return -1;
+    return (r[0] >> ((u & 1) * 8)) & 255;
+}
+
+unsigned ndsClutColour(unsigned clut, int idx)
+{
+    int room = 0;
+    const uint16_t *c = shadowAt((int)(clut & 63) * 16 + idx, (int)(clut >> 6), &room);
+    return c && room > 0 ? (*c & 0x7FFFu) : 0;
+}
+
 /* One texel of a 4- or 8-bit page through its CLUT, from the shadow: bit 31 set and the 15-bit colour below it, or 0 for
  * the PlayStation's transparent (a CLUT entry of exactly 0x0000). The bottom screen's sprites (sub_nds.c) read this. */
 uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v)

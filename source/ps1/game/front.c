@@ -897,6 +897,9 @@ void RenderWavingMenuBackground(void)
     const int tpage = g_uiTexPage;
     uint16_t tp, cl;
     if (tpage < 0 || tpage >= 52 || g_tpageStateArray[tpage] != 4 || !sr_frontMap(tpage, &tp, &cl)) return;
+#ifdef SONICR_NDS /* the bottom screen's background: this picture, as it is tinted now */
+    { extern void ndsSubCaptureBackground(unsigned tpage, unsigned clut); ndsSubCaptureBackground(tp, cl); }
+#endif
     int16_t sx[8][8], sy[8][8];
     int depthSum = 0;
     int sinAngle = (g_totalFrames & 0x7F) << 5, yWorld = 0x483;

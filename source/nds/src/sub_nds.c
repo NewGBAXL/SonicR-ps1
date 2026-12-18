@@ -3,11 +3,11 @@
  *
  * Graphics: the DS's 2D engine (sub BG3) shows a 256 x 192 8-bit bitmap in banks H + I (the console's bank and the 16 KiB
  * after it). The engine does the display; the CPU only writes the pixels, and only what changed: the background (the
- * title's picture, taken once when the title shows it) and the minimap (the game's 96 x 80 texels at 1x, centred) are
+ * mode-select screen's waving picture, taken once) and the minimap (the game's 96 x 80 texels at 1x, centred) are
  * composed once; each race frame puts back the rectangles the last frame's sprites covered and draws the new ones (the
  * racers' dots at the size the game gives them, the position ladder at the console's pixels), and copies only those
  * rectangles to video memory. The texels come from the PlayStation VRAM shadow (tex_nds.c ndsTexel); colours get palette
- * indices on first use (index 0 = transparent), the background has a fixed 100-colour range at the top of the palette.
+ * indices on first use (index 0 = transparent), the background has 128 steps at the top of the palette.
  * game/hud.c tags the quads (SrHudQuad.group); the main screen's HUD skips the tagged ones.
  *
  * Console: consoleInit again on bank H (the bitmap overwrote it); the statistics are rewritten by platform_nds.c.
@@ -24,11 +24,13 @@
 #define MAP_H 80
 #define MAP_X ((FB_W - MAP_W) / 2)
 #define MAP_Y ((FB_H - MAP_H) / 2)
-#define BG_BASE 156 /* palette indices 156..255: the background's fixed 5 x 5 x 4 colours; 1..155 are the sprites' */
+#define BG_LEVELS 128
+#define BG_BASE (256 - BG_LEVELS) /* palette indices 128..255: the background's 128 steps; 1..127 are the sprites' */
 
 static uint8_t s_fb[FB_W * FB_H] __attribute__((aligned(4)));  /* what the screen shows */
 static uint8_t s_bg[FB_W * FB_H] __attribute__((aligned(4)));  /* the background (index 0 where there is none yet) */
 static uint16_t s_pal[256];
+static uint16_t s_bgPal[BG_LEVELS]; /* the background's colours (the waving picture's CLUT thinned to 128 steps) */
 static uint8_t s_idx[32768];
 static unsigned s_nPal;
 static int s_palDirty;
@@ -70,12 +72,7 @@ static int palIndex(uint32_t t)
 
 static void bgPalette(void)
 {
-    for (int r = 0; r < 5; r++)
-        for (int g = 0; g < 5; g++)
-            for (int b = 0; b < 4; b++) { /* dimmed to 70 % so that the minimap and the ladder stand out */
-                const unsigned R = (unsigned)r * 31 / 4 * 7 / 10, G = (unsigned)g * 31 / 4 * 7 / 10, B = (unsigned)b * 31 / 3 * 7 / 10;
-                s_pal[BG_BASE + r * 20 + g * 4 + b] = (uint16_t)(R | G << 5 | B << 10 | 0x8000u);
-            }
+    for (int i = 0; i < BG_LEVELS; i++) s_pal[BG_BASE + i] = s_bgPal[i];
 }
 
 /* a new set of uploads: start the sprites' palette and every cached picture again */
@@ -165,18 +162,26 @@ static void fullDraw(void)
     s_valid = 1;
 }
 
-/* the title's picture as the background (taken once: the first title frame, which names its page) */
+/* The mode-select screen's waving picture (the tint page: 8-bit texels over a CLUT that is a ramp from black to the
+ * screen's colour, green there) as the background, 256 x 256 squeezed to 256 x 192, dimmed to 70 %. Taken once, the first time
+ * the front end draws that picture (front.c RenderWavingMenuBackground offers its page and CLUT). */
 void ndsSubCaptureBackground(unsigned tpage, unsigned clut)
 {
     if (s_bgDone) return;
+    if (ndsTexIndex(tpage, 0, 0) < 0) return; /* not an 8-bit page in the shadow: try again later */
     s_bgDone = 1;
+    for (int i = 0; i < BG_LEVELS; i++) {
+        const unsigned c = ndsClutColour(clut, i * 255 / (BG_LEVELS - 1));
+        const unsigned r = (c & 31) * 7 / 10, g = ((c >> 5) & 31) * 7 / 10, b = ((c >> 10) & 31) * 7 / 10;
+        s_bgPal[i] = (uint16_t)(r | g << 5 | b << 10 | 0x8000u);
+    }
     for (int y = 0; y < FB_H; y++)
         for (int x = 0; x < FB_W; x++) {
-            const uint32_t t = ndsTexel(tpage, clut, x, y);
-            if (!(t & 0x80000000u)) continue;
-            const unsigned c = t & 0x7FFFu, r = (c & 31) * 5 / 32, g = ((c >> 5) & 31) * 5 / 32, b = ((c >> 10) & 31) * 4 / 32;
-            s_bg[y * FB_W + x] = (uint8_t)(BG_BASE + r * 20 + g * 4 + b);
+            const int idx = ndsTexIndex(tpage, x, y * 256 / FB_H);
+            s_bg[y * FB_W + x] = (uint8_t)(BG_BASE + (idx < 0 ? 0 : idx * (BG_LEVELS - 1) / 255));
         }
+    bgPalette();
+    s_palDirty = 1;
     if (s_graphics) fullDraw();
 }
 

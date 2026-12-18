@@ -55,6 +55,8 @@ const NdsTexSlot *ndsRacerTex(unsigned page);                      /* the racers
 const NdsTexSlot *ndsFrontTex(unsigned tpage, unsigned clut, unsigned w15);  /* NULL until ndsFrontCommit converted it */
 int ndsFrontCommit(void);                                           /* convert the requested pages (waits a frame or two) */
 extern unsigned g_ndsVramRev;                                       /* uploads that changed texels / CLUTs so far */
+int ndsTexIndex(unsigned tpage, int u, int v);                      /* raw index of an 8-bit page's texel, or -1 */
+unsigned ndsClutColour(unsigned clut, int idx);                     /* a CLUT entry, 15-bit */
 uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v);     /* bit 31 + 15-bit colour, or 0 transparent (4 / 8-bit pages) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
 void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
