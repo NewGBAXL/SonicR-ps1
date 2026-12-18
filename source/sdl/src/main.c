@@ -1535,6 +1535,14 @@ race_start:
             }
             /* Player pointer helper — original uses Watcom EAX register auto-advance */
             #define PLAYER_PTR(i) (&g_playerBase[(i)])
+#ifdef SONICR_NDS /* statistics page 2: where the logic's time goes (ticks, per block) */
+            extern uint32_t ndsTicks(void);
+            extern uint32_t g_ndsLogic[8];
+            uint32_t lp0 = ndsTicks();
+#define LP(n) do { const uint32_t lp1 = ndsTicks(); g_ndsLogic[n] += lp1 - lp0; lp0 = lp1; } while (0)
+#else
+#define LP(n) ((void)0)
+#endif
 
             if (g_postRaceCameraMode == 0) {
                 for (int i = 0; i < (int)g_numPlayers; i++) {
@@ -1551,9 +1559,11 @@ race_start:
                 if (g_raceType != RACE_TIMEATTACK && g_raceSubMode != SUBMODE_TAG) {
                     ComputeRacePositions((int)g_numPlayers);
                 }
+                LP(1);
                 if (net_should_run_physics(0)) {
                     UpdateHumanPlayerPhysics(PLAYER_PTR(0), g_perPlayerInput[0]);
                 }
+                LP(2);
                 if (g_raceType == RACE_MULTIPLAYER) {
                     if (net_should_run_physics(1)) {
                         UpdateHumanPlayerPhysics(PLAYER_PTR(1), g_perPlayerInput[1]);
@@ -1596,6 +1606,7 @@ race_start:
                 else if (g_numPlayers == 5) {
                     Update5PlayerRacePhysics();
                 }
+                LP(3);
                 if (g_netWaitFlag == 0 || g_postRaceCameraMode != 0) {
                     for (int i = 0; i < (int)g_numViewports; i++) {
                         if (!net_should_run_physics(i)) {
@@ -1627,6 +1638,7 @@ race_start:
                     }
                 }
             }
+            LP(4);
             if (g_netWaitFlag == 0 || g_postRaceCameraMode != 0) {
                 for (int i = 0; i < (int)g_numPlayers; i++) {
                     TickPlayerAnimation(PLAYER_PTR(i));
@@ -1640,6 +1652,7 @@ race_start:
             if (g_postRaceCameraMode == 0) {
                 SpawnFootShadows();
             }
+            LP(5);
             UpdateTrackObjects(g_collectEffectBuf);      /* 0x4C970A: EAX=0x907F20 */
             UpdateMissiles();                            /* l0x480D74 */
             UpdateTrackWorld();
@@ -1649,6 +1662,7 @@ race_start:
                 UpdateRaceObjects();
                 UpdateRaceRings();
             }
+            LP(6);
             if (g_netSessionActive != 0 && g_netGameStarted != 0 &&
                 g_netGameStartState == 1 &&
                 g_netCharSelectState != 4 && g_netCharSelectState != 3)

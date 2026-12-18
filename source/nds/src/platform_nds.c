@@ -78,6 +78,8 @@ void platform_sleep_ms(int ms)
 }
 
 extern uint32_t g_ndsMusicWorst, g_ndsMusicTotal;
+uint32_t g_ndsLogic[8];        /* ticks per block of the logic tick this frame (main.c LP()) */
+static uint32_t s_logicWorst[8]; /* worst frame of each block since the page was drawn */
 #define TENTHS_P(t) ((int)(((uint32_t)(t) * 3055u) / 10000u))
 static unsigned s_frames; /* game frames run (counted by platform_frame; the debug boot script is keyed on it) */
 
@@ -106,6 +108,7 @@ void platform_frame(uint32_t frameStartMs)
         static uint32_t t0, n;
         static int worst, shownFps, shownWork;
         g_ndsGx.workMs = work;
+        for (int i = 1; i < 7; i++) { if (g_ndsLogic[i] > s_logicWorst[i]) s_logicWorst[i] = g_ndsLogic[i]; g_ndsLogic[i] = 0; }
         if (work > worst) worst = work;
         n++;
         const uint32_t now = platform_get_time_ms();
@@ -146,13 +149,14 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[5], 32, "objects %d q%d", TENTHS(q[6] - q[5]), g_ndsGx.fifoAvg[6]);
                 snprintf(l[6], 32, "hud    %d q%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7]);
             } else {
-                snprintf(l[0], 32, "[2/3] frame %u", s_frames);
-                snprintf(l[1], 32, "trk %d lap %d pos %d", g_trackId, p ? (int)p[0].lapsCompleted : 0, p ? (int)p[0].racePosition : 0);
-                snprintf(l[2], 32, "x%d z%d t%ds", p ? p[0].posX >> 12 : 0, p ? p[0].posZ >> 12 : 0, g_raceElapsedSec);
-                snprintf(l[3], 32, "pages %d palettes %d", g_ndsGx.pages, g_ndsGx.pals);
+                snprintf(l[0], 32, "[2/3] logic worst (ms/10)");
+                snprintf(l[1], 32, "pos %d human %d bots %d", TENTHS_P(s_logicWorst[1]), TENTHS_P(s_logicWorst[2]), TENTHS_P(s_logicWorst[3]));
+                snprintf(l[2], 32, "move+cam %d anim %d", TENTHS_P(s_logicWorst[4]), TENTHS_P(s_logicWorst[5]));
+                snprintf(l[3], 32, "objects+rings %d", TENTHS_P(s_logicWorst[6]));
                 snprintf(l[4], 32, "stack left %d", (int)sr_ndsStackLeft());
                 snprintf(l[5], 32, "music read worst %d", TENTHS_P(g_ndsMusicWorst));
-                snprintf(l[6], 32, "logic (w - d) %d", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]));
+                snprintf(l[6], 32, "w-d %d f%u", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]), s_frames);
+                for (int i = 1; i < 7; i++) s_logicWorst[i] = 0;
                 g_ndsMusicWorst = 0;
             }
             iprintf("\x1b[s");
