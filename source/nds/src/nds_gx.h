@@ -61,6 +61,13 @@ uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v);     /* bit 31 + 
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
 void ndsFrontDraw(void);                                            /* one menu frame (does nothing when the front end is not up) */
 
+/* what the racer drawing did for each racer this frame (statistics page 4) */
+struct NdsRacerDbg {
+    uint8_t chr, nlimbs, lodCut, limbsDrawn, limbsSkipped;
+    uint16_t faces, noTex, page1;
+};
+extern struct NdsRacerDbg g_ndsRacerDbg[5];
+
 /* the bottom screen (sub_nds.c): the race's minimap and position ladder, or the statistics console */
 struct SrHudQuad;
 void ndsSubToConsole(void);
@@ -68,6 +75,7 @@ void ndsSubToGraphics(void);
 int ndsSubIsGraphics(void);
 void ndsSubHud(const struct SrHudQuad *q, int n);  /* a race frame's minimap and ladder (graphics mode) */
 void ndsSubCaptureBackground(unsigned tpage, unsigned clut); /* the title's picture, once */
+void ndsSubInvalidate(void);                       /* a new course's HUD art: read the sprites again */
 void ndsSubEndFrame(void);                         /* after each frame: blanks the picture when no race drew it */
 
 #endif

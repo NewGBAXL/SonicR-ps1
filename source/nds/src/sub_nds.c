@@ -24,8 +24,8 @@
 #define MAP_H 80
 #define MAP_X ((FB_W - MAP_W) / 2)
 #define MAP_Y ((FB_H - MAP_H) / 2)
-#define BG_LEVELS 128
-#define BG_BASE (256 - BG_LEVELS) /* palette indices 128..255: the background's 128 steps; 1..127 are the sprites' */
+#define BG_LEVELS 64
+#define BG_BASE (256 - BG_LEVELS) /* palette indices 192..255: the background's 64 steps; 1..191 are the sprites' */
 
 static uint8_t s_fb[FB_W * FB_H] __attribute__((aligned(4)));  /* what the screen shows */
 static uint8_t s_bg[FB_W * FB_H] __attribute__((aligned(4)));  /* the background (index 0 where there is none yet) */
@@ -38,7 +38,6 @@ static int s_graphics;
 static int s_drawn;     /* a race frame drew the picture */
 static int s_valid;     /* s_fb holds a composed picture (with s_mapShown) */
 static int s_mapShown;
-static unsigned s_rev = 0xFFFFFFFFu;
 static int s_bgDone;
 
 static uint8_t s_map[MAP_H][MAP_W];
@@ -62,7 +61,17 @@ static int palIndex(uint32_t t)
     if (!(t & 0x80000000u)) return 0;
     const unsigned c = t & 0x7FFFu;
     if (s_idx[c]) return s_idx[c];
-    if (s_nPal >= BG_BASE - 1) return 1; /* more colours than the range holds: white (the HUD's art is far below that) */
+    if (s_nPal >= BG_BASE - 1) { /* the range is full: the nearest colour already in it */
+        int best = 1, bd = 1 << 30;
+        for (unsigned k = 1; k <= s_nPal; k++) {
+            const int dr = (int)(c & 31) - (int)(s_pal[k] & 31), dg = (int)((c >> 5) & 31) - (int)((s_pal[k] >> 5) & 31),
+                      db = (int)((c >> 10) & 31) - (int)((s_pal[k] >> 10) & 31);
+            const int d = dr * dr + dg * dg + db * db;
+            if (d < bd) bd = d, best = (int)k;
+        }
+        s_idx[c] = (uint8_t)best;
+        return best;
+    }
     s_nPal++;
     s_idx[c] = (uint8_t)s_nPal;
     s_pal[s_nPal] = (uint16_t)(c | 0x8000u);
@@ -87,7 +96,6 @@ static void resetCaches(void)
     palIndex(0x80007FFFu);
     bgPalette();
     s_palDirty = 1;
-    s_rev = g_ndsVramRev;
 }
 
 static void readRect(unsigned tpage, unsigned clut, int u, int v, int w, int h, uint8_t *out, int stride)
@@ -136,7 +144,10 @@ static void baseRow(int y, int x0, int x1)
     memcpy(&s_fb[y * FB_W + x0], &s_bg[y * FB_W + x0], (size_t)(x1 - x0));
     if (s_mapShown && y >= MAP_Y && y < MAP_Y + MAP_H) {
         const int a = x0 > MAP_X ? x0 : MAP_X, b = x1 < MAP_X + MAP_W ? x1 : MAP_X + MAP_W;
-        if (a < b) memcpy(&s_fb[y * FB_W + a], &s_map[y - MAP_Y][a - MAP_X], (size_t)(b - a));
+        for (int x = a; x < b; x++) { /* the map's transparent texels show the background */
+            const uint8_t m = s_map[y - MAP_Y][x - MAP_X];
+            if (m) s_fb[y * FB_W + x] = m;
+        }
     }
 }
 
@@ -188,7 +199,6 @@ void ndsSubCaptureBackground(unsigned tpage, unsigned clut)
 void ndsSubHud(const struct SrHudQuad *q, int n)
 {
     if (!s_graphics) return;
-    if (s_rev != g_ndsVramRev) resetCaches();
     int mapX0 = 0, mapY0 = 0, haveMap = 0, redraw = !s_valid;
     for (int i = 0; i < n; i++) {
         if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
@@ -239,6 +249,14 @@ void ndsSubEndFrame(void)
 }
 
 int ndsSubIsGraphics(void) { return s_graphics; }
+
+/* a new course's HUD art is in the shadow: read the sprites again (called once per race load; reading the shadow's
+ * change counter every frame cost more than the screen: the water and other animated textures change it all the time) */
+void ndsSubInvalidate(void)
+{
+    resetCaches();
+    s_nPrev = 0;
+}
 
 void ndsSubToGraphics(void)
 {

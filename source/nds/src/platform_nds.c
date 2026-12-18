@@ -119,10 +119,10 @@ void platform_frame(uint32_t frameStartMs)
         /* the touch screen flips the statistics page; the page is redrawn every 8 frames */
         static int page, wasTouch;
         const int touch = (keysHeld() & KEY_TOUCH) != 0;
-        /* graphics (the minimap and the ladder) -> statistics page 1 -> 2 -> 3 -> graphics */
+        /* graphics (the minimap and the ladder) -> statistics page 1 -> 2 -> 3 -> 4 (racers) -> graphics */
         if (touch && !wasTouch) {
             if (ndsSubIsGraphics()) page = 0, ndsSubToConsole();
-            else if (page == 2) ndsSubToGraphics();
+            else if (page == 3) ndsSubToGraphics();
             else page++;
             s_frames |= 7u, s_frames++; /* redraw at once */
         }
@@ -131,17 +131,25 @@ void platform_frame(uint32_t frameStartMs)
             const Player *p = g_playerBase;
             char l[7][32];
             if (page == 0) {
-                snprintf(l[0], 32, "[1/3] FPS %2d work %2dms", shownFps, shownWork);
+                snprintf(l[0], 32, "[1/4] FPS %2d work %2dms", shownFps, shownWork);
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
                 snprintf(l[2], 32, "track faces %d merged %d", g_ndsGx.faces, g_ndsGx.stripFaces);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
                 snprintf(l[6], 32, "touch = other page");
+            } else if (page == 3) {
+                snprintf(l[0], 32, "[4/4] racers: chr L/n f noTex p1");
+                for (int i = 0; i < 5; i++) {
+                    const struct NdsRacerDbg *d = &g_ndsRacerDbg[i];
+                    if (d->chr) snprintf(l[1 + i], 32, "c%d L%d/%d f%d nt%d p1 %d l%d", d->chr - 1, d->limbsDrawn, d->nlimbs, d->faces, d->noTex, d->page1, d->lodCut);
+                    else l[1 + i][0] = 0;
+                }
+                snprintf(l[6], 32, "L = limbs drawn / limbs, l = lod");
             } else if (page == 2) {
                 const int *q = g_ndsGx.prof;
 #define TENTHS(t) (((t) * 3055) / 10000) /* ticks of 30.5 us -> tenths of a ms */
-                snprintf(l[0], 32, "[3/3] w%d d%d c%d (ms/10)", shownWork * 10, TENTHS(q[7]), TENTHS(q[1]));
+                snprintf(l[0], 32, "[3/4] w%d d%d c%d (ms/10)", shownWork * 10, TENTHS(q[7]), TENTHS(q[1]));
                 snprintf(l[1], 32, "ground %d q%d", TENTHS(q[2] - q[1]), g_ndsGx.fifoAvg[2]);
                 snprintf(l[2], 32, "racers %d q%d", TENTHS(q[3] - q[2]), g_ndsGx.fifoAvg[3]);
                 snprintf(l[3], 32, "track  %d q%d", TENTHS(q[4] - q[3]), g_ndsGx.fifoAvg[4]);
@@ -150,7 +158,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[6], 32, "hud    %d q%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7]);
             } else {
                 const uint32_t *w = s_logicWorst;
-                snprintf(l[0], 32, "[2/3] bmove%d bphys%d ai%d", TENTHS_P(w[14]), TENTHS_P(w[13]), TENTHS_P(w[12]));
+                snprintf(l[0], 32, "[2/4] bmove%d bphys%d ai%d", TENTHS_P(w[14]), TENTHS_P(w[13]), TENTHS_P(w[12]));
                 snprintf(l[1], 32, "mv+cam%d bcol%d hum%d", TENTHS_P(w[4]), TENTHS_P(w[11]), TENTHS_P(w[2]));
                 snprintf(l[2], 32, "collect%d wall%d ground%d", TENTHS_P(w[15]), TENTHS_P(w[16]), TENTHS_P(w[17]));
                 snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
@@ -347,6 +355,7 @@ void ndsLoadingBegin(void)
 void ndsLoadingEnd(void)
 {
     iprintf("\x1b[s\x1b[9;0H                                \x1b[10;0H                                \x1b[u");
+    ndsSubInvalidate();
     if (s_loadGfx) ndsSubToGraphics();
     s_loadGfx = 0;
 }

@@ -40,8 +40,9 @@ extern int g_farClipDepth;
 const uint8_t *sr_coursePack(uint32_t *generation);
 
 NdsGxStats g_ndsGx;
+struct NdsRacerDbg g_ndsRacerDbg[5];
 
-#define FAR_PERCENT   40     /* the draw distance of everything: 40 % of the PC's (user, 2026-12-18; 30 % before, plan D18 had 60 %) */
+#define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-18: 40 % was tried, back to 30 for stability; plan D18 had 60 %) */
 #define NEAR_PLANE    32
 /* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
  * coordinates are large (distant polygons crossing a screen edge flew across the whole screen at world-unit scale). */
@@ -51,7 +52,7 @@ NdsGxStats g_ndsGx;
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
 #define GROUND_POLY_CAP 2048 /* polygons the ground may take: the near blocks; the track keeps the rest */
-#define GROUND_CAP    (GROUND_POLY_CAP * 3)   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
+#define GROUND_CAP    3200   /* vertices the ground may spend on full tiles (800 of them); the rest of its blocks come as one quad each, so that nothing is skipped while the engine has room */
 static int s_polyBudget = 2048;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
 #ifdef NDS_ADAPT_BUDGET /* the budget follows the measured work: it stuck at 900 with work in the 27-32 ms band, so it is off until the frame is understood */
 #define ADAPT_BUDGET 1
@@ -261,6 +262,40 @@ static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, unsigned 
 
 static struct SrRacerDraw s_racers[SR_RACERS];
 
+/* The PlayStation's vertex colour is neutral at 16 of 31 and goes up to twice the texel; the DS's modulation stops at
+ * the texel (31), so the old doubling clamped every vertex above neutral to full and only the darker side of the
+ * lighting survived (shadows that looked random). Each model's lighting table is scaled by its brightest value (never
+ * below neutral) instead, so the whole range shows. */
+static struct { const void *m; const uint16_t *light; unsigned max; } s_lightMax[SR_RACER_MODELS + 2];
+static unsigned lightMax(const struct SrRacerModel *m)
+{
+    for (unsigned i = 0; i < SR_RACER_MODELS + 2; i++)
+        if (s_lightMax[i].m == m && s_lightMax[i].light == m->light) return s_lightMax[i].max;
+    unsigned mx = 16;
+    const unsigned n = 32u * m->info->nverts;
+    for (unsigned i = 0; i < n; i++) {
+        const unsigned c = m->light[i];
+        const unsigned r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
+        if (r > mx) mx = r;
+        if (g > mx) mx = g;
+        if (b > mx) mx = b;
+    }
+    static unsigned next;
+    mx = 16 + (mx - 16) / 2; /* half way between the clamp and the full range: the racers stay as bright as before on average */
+    s_lightMax[next].m = m, s_lightMax[next].light = m->light, s_lightMax[next].max = mx;
+    next = (next + 1) % (SR_RACER_MODELS + 2);
+    return mx;
+}
+
+static inline uint32_t gxLight(uint32_t c, unsigned mx)
+{
+    uint32_t r = (c & 31) * 31 / mx, g = ((c >> 5) & 31) * 31 / mx, b = ((c >> 10) & 31) * 31 / mx;
+    if (r > 31) r = 31;
+    if (g > 31) g = 31;
+    if (b > 31) b = 31;
+    return r | (g << 5) | (b << 10);
+}
+
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
 static void drawRacers(int32_t far, int *verts)
 {
@@ -269,12 +304,17 @@ static void drawRacers(int32_t far, int *verts)
     g_ndsGx.racers = n;
     int faces = 0;
     uint32_t lastTex = 0xFFFFFFFFu, lastPal = 0xFFFFFFFFu;
+    memset(g_ndsRacerDbg, 0, sizeof g_ndsRacerDbg);
     for (int r = 0; r < n; r++) {
+        struct NdsRacerDbg *dbg = &g_ndsRacerDbg[r];
         const struct SrRacerDraw *rd = &s_racers[r];
         const struct SrRacerModel *m = rd->model;
+        const unsigned lmx = lightMax(m);
+        dbg->chr = m->info->chr + 1, dbg->nlimbs = (uint8_t)rd->nlimbs, dbg->lodCut = rd->lodCut;
         for (unsigned l = 0; l < rd->nlimbs; l++) {
             const struct SrCharLimb *L = &m->limbs[l];
-            if ((rd->lodCut && L->fcount < rd->lodCut) || !L->vcount) continue;
+            if ((rd->lodCut && L->fcount < rd->lodCut) || !L->vcount) { dbg->limbsSkipped++; continue; }
+            dbg->limbsDrawn++;
             loadLimb(&rd->limb[l]);
             for (int quad = 0; quad < 2; quad++) {
                 GFX_BEGIN = quad ? 1 : 0; /* quads, then triangles */
@@ -284,15 +324,17 @@ static void drawRacers(int32_t far, int *verts)
                     if (((f->flags & 1) != 0) != (quad != 0)) continue;
                     if (*verts + 4 > VERTEX_BUDGET) break;
                     const NdsTexSlot *ts = ndsRacerTex(f->page);
-                    if (!ts->tex) continue;
+                    if (!ts->tex) { dbg->noTex++; continue; }
                     if (ts->tex != lastTex) { GFX_TEX_FORMAT = ts->tex; lastTex = ts->tex; }
                     if (ts->pal != lastPal) { GFX_PAL_FORMAT = ts->pal; lastPal = ts->pal; }
-                    cvtx(&m->verts[f->v0], gxColour(rd->light[f->v0]), f->u0 | (unsigned)f->t0 << 8);
-                    cvtx(&m->verts[f->v1], gxColour(rd->light[f->v1]), f->u1 | (unsigned)f->t1 << 8);
-                    cvtx(&m->verts[f->v2], gxColour(rd->light[f->v2]), f->u2 | (unsigned)f->t2 << 8);
-                    if (quad) cvtx(&m->verts[f->v3], gxColour(rd->light[f->v3]), f->u3 | (unsigned)f->t3 << 8);
+                    cvtx(&m->verts[f->v0], gxLight(rd->light[f->v0], lmx), f->u0 | (unsigned)f->t0 << 8);
+                    cvtx(&m->verts[f->v1], gxLight(rd->light[f->v1], lmx), f->u1 | (unsigned)f->t1 << 8);
+                    cvtx(&m->verts[f->v2], gxLight(rd->light[f->v2], lmx), f->u2 | (unsigned)f->t2 << 8);
+                    if (quad) cvtx(&m->verts[f->v3], gxLight(rd->light[f->v3], lmx), f->u3 | (unsigned)f->t3 << 8);
                     *verts += quad ? 4 : 3;
                     faces++;
+                    dbg->faces++;
+                    if (f->page & 1) dbg->page1++;
                 }
                 GFX_END = 0;
             }
