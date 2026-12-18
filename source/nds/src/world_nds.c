@@ -105,9 +105,11 @@ static uint32_t s_waitAcc, s_fq, s_fn;
 #define FIFO_SAMPLE() (s_fq += (GFX_STATUS >> 16) & 0x1FFu, s_fn++)
 #define PHASE(i) do { FIFO_SAMPLE(); g_ndsGx.prof[i] = (int)(ndsTicks() - t0); g_ndsGx.fifoAvg[i] = s_fn ? (int)(s_fq / s_fn) : -1; s_fq = s_fn = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
+static uint16_t s_dlGen = 1; /* bumped when the course is bound: the baked display lists (ground) name texture slots */
 static void bindCourse(const uint8_t *pack)
 {
     ndsLoadingEnd();
+    s_dlGen++; /* the baked lists name texture slots: bake again */
     uint32_t size;
     s_info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
     s_parts = (const struct SrPart *)sr_packSection(pack, SRPK_ID('P', 'A', 'R', 'T'), &size);
@@ -484,6 +486,65 @@ typedef struct {
 
 #define LOD_PCT 20 /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
 
+/* ---- baked display lists -------------------------------------------------------------------------------------------
+ * A ground block's full tiles do not change from frame to frame: the commands that draw them (texture, palette, then four
+ * colour / texture coordinate / vertex triples a tile) are written once into a packed command list and sent to the
+ * geometry engine by DMA (glCallList), instead of the CPU writing every register every frame (the ground was the most
+ * expensive phase). Packed lists carry four 8-bit commands a word, then their parameters. The cache holds the last
+ * DL_SLOTS blocks (direct-mapped); it is emptied when the course is bound again (the texture slots it names change).
+ * `make DLIST=0` (-DNDS_NO_DLIST) draws as before. ---- */
+#define DL_OP_COLOR   0x20
+#define DL_OP_TEXCRD  0x22
+#define DL_OP_VTX16   0x23
+#define DL_OP_TEXFMT  0x2A
+#define DL_OP_PALFMT  0x2B
+#define DL_OP_BEGIN   0x40
+#define DL_OP_END     0x41
+
+typedef struct {
+    uint32_t *w;           /* output (after the count word) */
+    unsigned n, cap;       /* words written / room */
+    unsigned nops, npar;
+    uint8_t ops[4];
+    uint32_t par[8];
+    int over;
+} DlBuild;
+
+static void dlGroup(DlBuild *b)
+{
+    if (!b->nops) return;
+    if (b->n + 1 + b->npar > b->cap) { b->over = 1; b->nops = b->npar = 0; return; }
+    uint32_t word = 0;
+    for (unsigned i = 0; i < b->nops; i++) word |= (uint32_t)b->ops[i] << (8 * i);
+    b->w[b->n++] = word;
+    for (unsigned i = 0; i < b->npar; i++) b->w[b->n++] = b->par[i];
+    b->nops = b->npar = 0;
+}
+static void dlCmd(DlBuild *b, uint8_t op, unsigned np, uint32_t p0, uint32_t p1)
+{
+    b->ops[b->nops++] = op;
+    if (np > 0) b->par[b->npar++] = p0;
+    if (np > 1) b->par[b->npar++] = p1;
+    if (b->nops == 4) dlGroup(b);
+}
+static inline void dlGround(DlBuild *b, int x, int z, uint32_t colour, int u, int v)
+{
+    dlCmd(b, DL_OP_COLOR, 1, colour, 0);
+    dlCmd(b, DL_OP_TEXCRD, 1, (uint32_t)(u & 0xFFFF) | ((uint32_t)v << 16), 0);
+    dlCmd(b, DL_OP_VTX16, 2, (uint16_t)x, (uint16_t)z); /* y = 0 in the high half */
+}
+
+#define DL_SLOTS 128
+#define DL_WORDS 384 /* a block of sixteen different tiles takes about 360 */
+struct GroundList {
+    uint16_t id, gen;
+    uint16_t nverts, nfaces;
+    uint32_t lastTex, lastPal;
+    uint32_t words; /* 0 = nothing to draw */
+    uint32_t w[DL_WORDS + 1]; /* [0] = the count the DMA wants */
+};
+static struct GroundList s_gl[DL_SLOTS];
+
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
     GFX_COLOR = colour;
@@ -548,7 +609,6 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
         blkSorted[bins[bin]++] = (uint16_t)i;
     }
     const int polyStart = *faces;
-    GFX_BEGIN = 1;
     for (unsigned bi = 0; bi < nblk; bi++) {
         FIFO_SAMPLE();
         const unsigned id = blkId[blkSorted[bi]];
@@ -565,18 +625,68 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                 const NdsTexSlot *ts = &lslot[((br >> 3) << 2) + (bc >> 3)];
                 if (ts->tex) {
                     bindTex(ts);
+                    GFX_BEGIN = 1;
                     const int u0 = 8 * bc * 16 + 2, u1 = (8 * bc + 8) * 16 - 2, v0 = 8 * br * 16 + 2, v1 = (8 * br + 8) * 16 - 2;
                     const uint32_t lc = fogOn ? gxColour(fade15(base15, vz)) : colour;
                     gxGround(xa, za, lc, u0, v0);
                     gxGround(xb, za, lc, u1, v0);
                     gxGround(xb, zb, lc, u1, v1);
                     gxGround(xa, zb, lc, u0, v1);
+                    GFX_END = 0;
                     *verts += 4;
                     (*faces)++;
                     continue;
                 }
             }
             if (*verts + 16 * 4 > VERTEX_BUDGET) continue;
+#ifndef NDS_NO_DLIST
+            if (!fogOn) {
+                struct GroundList *gl = &s_gl[((br & 7) << 4) | (bc & 15)];
+                if (gl->gen != s_dlGen || gl->id != id) { /* bake it */
+                    DlBuild b = {gl->w + 1, 0, DL_WORDS, 0, 0, {0}, {0}, 0};
+                    uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
+                    unsigned nq = 0;
+                    const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
+                    dlCmd(&b, DL_OP_BEGIN, 1, 1, 0);
+                    for (int j = 0; j < 4; j++, tm += 256)
+                        for (int i = 0; i < 4; i++) {
+                            const unsigned tile = tm[i];
+                            if (tile >= 120 || !s_gvis[tile] || !gslot[tile].tex) continue;
+                            const int ax = (int16_t)((x0 + i * g->sx) >> 4), bx = (int16_t)((x0 + (i + 1) * g->sx) >> 4);
+                            const int az = (int16_t)((z0 + j * g->sz) >> 4), bz = (int16_t)((z0 + (j + 1) * g->sz) >> 4);
+                            if (gslot[tile].tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, gslot[tile].tex, 0), lt = gslot[tile].tex;
+                            if (gslot[tile].pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, gslot[tile].pal, 0), lp = gslot[tile].pal;
+                            int u[4], w[4];
+                            texCorners(&s_gtrf[tile], 4, u, w);
+                            dlGround(&b, ax, az, colour, u[0], w[0]);
+                            dlGround(&b, bx, az, colour, u[1], w[1]);
+                            dlGround(&b, bx, bz, colour, u[2], w[2]);
+                            dlGround(&b, ax, bz, colour, u[3], w[3]);
+                            nq++;
+                        }
+                    dlCmd(&b, DL_OP_END, 0, 0, 0);
+                    dlGroup(&b);
+                    gl->id = (uint16_t)id, gl->gen = s_dlGen;
+                    gl->nverts = (uint16_t)(nq * 4), gl->nfaces = (uint16_t)nq;
+                    gl->lastTex = lt, gl->lastPal = lp;
+                    gl->words = (nq && !b.over) ? b.n : 0;
+                    if (nq && b.over) gl->gen = 0; /* did not fit: never cached, drawn the direct way below */
+                    gl->w[0] = b.n;
+                    if (gl->words) DC_FlushRange(gl->w, (b.n + 1) * 4);
+                }
+                if (gl->gen == s_dlGen) {
+                    if (gl->words) {
+                        glCallList(gl->w);
+                        *verts += gl->nverts;
+                        *faces += gl->nfaces;
+                        if (gl->lastTex != 0xFFFFFFFFu) s_lastTex = gl->lastTex;
+                        if (gl->lastPal != 0xFFFFFFFFu) s_lastPal = gl->lastPal;
+                    }
+                    continue;
+                }
+            }
+#endif
+            GFX_BEGIN = 1;
             const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
             for (int j = 0; j < 4; j++, tm += 256)
                 for (int i = 0; i < 4; i++) {
@@ -600,9 +710,9 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                     *verts += 4;
                     (*faces)++;
                 }
+            GFX_END = 0;
         }
     }
-    GFX_END = 0;
 }
 
 
