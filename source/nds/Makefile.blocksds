@@ -56,10 +56,6 @@ $(BUILDDIR)/nds/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-ifeq ($(DLIST),0)
-CFLAGS += -DNDS_NO_DLIST # draw the ground without baked display lists
-endif
-
 # The game's arithmetic-heavy files are built in ARM mode: Thumb-1 has no long multiply, so every 64-bit product (the
 # collision tests, sr_imath, the renderer's transforms) was a library call. `make ARM=0` builds everything in Thumb.
 ARM_FILES := sdl/src/player_movement sdl/src/ground_collision sdl/src/physics_main sdl/src/physics_small \
