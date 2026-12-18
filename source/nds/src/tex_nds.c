@@ -258,7 +258,6 @@ int ndsTexBind(const uint8_t *pack)
      * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
-    for (unsigned i = 0; i < n; i++) makeSlot(tref[i].tpage, tref[i].clut, &s_slot[i]);
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
     const struct SrSkyStats *sk = sr_courseSky();
@@ -292,6 +291,9 @@ int ndsTexBind(const uint8_t *pack)
         if (gl && gs >= sizeof(*gl))
             for (unsigned k = 0; k < 16; k++) makeSlot(gl->tpage, gl->clut + k, &s_lodTex[k]);
     }
+    /* the course's own texture references last: they are the ones a full memory may leave bare (a far decoration), where
+     * the ground, the HUD, the sky and the racers are what every frame needs */
+    for (unsigned i = 0; i < n; i++) makeSlot(tref[i].tpage, tref[i].clut, &s_slot[i]);
     /* MISC01, 4-bit at (704, 256), a 16-colour CLUT per 64 x 64 cell at (16 cell, 507): the last, the least needed */
     for (unsigned k = 0; k < 16; k++) makeSlot((704 / 64) | (1 << 4), (507u << 6) + k, &s_miscTex[1 + k]);
     s_nslot = n;
