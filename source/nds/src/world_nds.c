@@ -50,7 +50,7 @@ NdsGxStats g_ndsGx;
 #endif
 #define VIEW_SHIFT    NDS_VIEW_SHIFT
 #define VERTEX_BUDGET (6144 - 64)
-#define GROUND_POLY_CAP 500 /* polygons the ground may take: the near blocks; the track keeps the rest */
+#define GROUND_POLY_CAP 1000 /* polygons the ground may take: the near blocks; the track keeps the rest */
 #define GROUND_CAP    (GROUND_POLY_CAP * 3)   /* vertices the ground may spend on full tiles; the rest of its blocks come as one quad */
 static int s_polyBudget = 2048;          /* polygons a frame we send: falls when the frame's work runs over its 33 ms (see ndsWorldDraw) */
 #ifdef NDS_ADAPT_BUDGET /* the budget follows the measured work: it stuck at 900 with work in the 27-32 ms band, so it is off until the frame is understood */
