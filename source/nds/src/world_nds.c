@@ -41,7 +41,7 @@ const uint8_t *sr_coursePack(uint32_t *generation);
 
 NdsGxStats g_ndsGx;
 
-#define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-17; plan D18 had 60 %) */
+#define FAR_PERCENT   40     /* the draw distance of everything: 40 % of the PC's (user, 2026-12-18; 30 % before, plan D18 had 60 %) */
 #define NEAR_PLANE    32
 /* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
  * coordinates are large (distant polygons crossing a screen edge flew across the whole screen at world-unit scale). */
