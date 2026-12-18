@@ -68,6 +68,7 @@ struct NdsRacerDbg {
     uint16_t faces, noTex, page1;
 };
 extern struct NdsRacerDbg g_ndsRacerDbg[5];
+extern int g_ndsRacerSlots[2]; /* 1 when the racers' page 0 / 1 got its texture and palette */
 
 /* the bottom screen (sub_nds.c): the race's minimap and position ladder, or the statistics console */
 struct SrHudQuad;

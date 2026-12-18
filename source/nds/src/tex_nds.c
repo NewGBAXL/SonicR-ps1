@@ -253,6 +253,11 @@ int ndsTexBind(const uint8_t *pack)
     vramSetBankD(VRAM_D_LCD);
     vramSetBankE(VRAM_E_LCD);
 
+    /* the racers' two shared pages first (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
+     * CLUT (0, 510), uploaded with the shared set): made last they were the ones left without room when the course's pages
+     * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
+    makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
+    makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     for (unsigned i = 0; i < n; i++) makeSlot(tref[i].tpage, tref[i].clut, &s_slot[i]);
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
@@ -275,10 +280,6 @@ int ndsTexBind(const uint8_t *pack)
         makeSlot(SR_HUD_ATLAS_TPAGE, srHudRegions[r].clut, &s_hudSlot[s_nhud].s);
         s_hudSlot[s_nhud].tpage = SR_HUD_ATLAS_TPAGE, s_hudSlot[s_nhud++].clut = srHudRegions[r].clut;
     }
-    /* the racers' two shared pages (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
-     * CLUT (0, 510)), uploaded with the shared set */
-    makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
-    makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */
     memset(s_groundTex, 0, sizeof(s_groundTex));
     memset(s_lodTex, 0, sizeof(s_lodTex));
@@ -310,7 +311,12 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
     return s_slot;
 }
 
-const NdsTexSlot *ndsRacerTex(unsigned page) { return &s_racerTex[page & 1]; }
+int g_ndsRacerSlots[2];
+const NdsTexSlot *ndsRacerTex(unsigned page)
+{
+    g_ndsRacerSlots[0] = s_racerTex[0].tex != 0, g_ndsRacerSlots[1] = s_racerTex[1].tex != 0;
+    return &s_racerTex[page & 1];
+}
 
 const NdsTexSlot *ndsMiscTex(unsigned page, unsigned cell) { return &s_miscTex[page ? 1 + (cell & 15) : 0]; }
 

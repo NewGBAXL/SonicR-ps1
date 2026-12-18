@@ -145,7 +145,7 @@ void platform_frame(uint32_t frameStartMs)
                     if (d->chr) snprintf(l[1 + i], 32, "c%d L%d/%d f%d nt%d p1 %d l%d", d->chr - 1, d->limbsDrawn, d->nlimbs, d->faces, d->noTex, d->page1, d->lodCut);
                     else l[1 + i][0] = 0;
                 }
-                snprintf(l[6], 32, "L = limbs drawn / limbs, l = lod");
+                snprintf(l[6], 32, "tex %dK fail%d slots %d/%d", g_ndsGx.texKb, g_ndsGx.texFail, g_ndsRacerSlots[0], g_ndsRacerSlots[1]);
             } else if (page == 2) {
                 const int *q = g_ndsGx.prof;
 #define TENTHS(t) (((t) * 3055) / 10000) /* ticks of 30.5 us -> tenths of a ms */
