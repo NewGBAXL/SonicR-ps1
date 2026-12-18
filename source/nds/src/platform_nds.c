@@ -77,7 +77,7 @@ void platform_sleep_ms(int ms)
     while ((int32_t)(platform_get_time_ms() - start) < ms) swiWaitForVBlank(); /* one vertical blank = 16.7 ms */
 }
 
-extern uint32_t g_ndsMusicWorst, g_ndsMusicTotal;
+extern uint32_t g_ndsMusicWorst, g_ndsMusicTotal, g_ndsMixWorst;
 uint32_t g_ndsLogic[24];        /* ticks per block of the logic tick this frame (main.c LP()) */
 static uint32_t s_logicWorst[24]; /* worst frame of each block since the page was drawn */
 #define TENTHS_P(t) ((int)(((uint32_t)(t) * 3055u) / 10000u))
@@ -155,10 +155,10 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[2], 32, "collect%d wall%d ground%d", TENTHS_P(w[15]), TENTHS_P(w[16]), TENTHS_P(w[17]));
                 snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
                 snprintf(l[4], 32, "trkobj%d obj+rings%d", TENTHS_P(w[6]), TENTHS_P(w[10]));
-                snprintf(l[5], 32, "music%d stack%d", TENTHS_P(g_ndsMusicWorst), (int)sr_ndsStackLeft());
+                snprintf(l[5], 32, "music%d mix%d stk%d", TENTHS_P(g_ndsMusicWorst), TENTHS_P(g_ndsMixWorst), (int)sr_ndsStackLeft());
                 snprintf(l[6], 32, "w-d %d f%u", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]), s_frames);
                 for (int i = 1; i < 21; i++) s_logicWorst[i] = 0;
-                g_ndsMusicWorst = 0;
+                g_ndsMusicWorst = 0, g_ndsMixWorst = 0;
             }
             iprintf("\x1b[s");
             for (int r = 0; r < 7; r++) iprintf("\x1b[%d;0H%-31s", 17 + r, l[r]);

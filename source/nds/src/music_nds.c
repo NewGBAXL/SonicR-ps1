@@ -128,7 +128,7 @@ static void mixSfx(int16_t *out, uint32_t frames)
         SfxVoice *v = &s_sv[i];
         if (!v->active) continue;
         for (uint32_t f = 0; f < frames && v->active; f++) {
-            const int32_t s = v->prev + (int32_t)(((int64_t)(v->cur - v->prev) * (int32_t)(v->frac >> 4)) >> 12);
+            const int32_t s = v->prev + (((v->cur - v->prev) * (int32_t)(v->frac >> 4)) >> 12); /* 16 bits x 12 bits: 32-bit product */
             const int32_t m = (s * v->vol) >> 8;
             int32_t l = out[2 * f] + m, r = out[2 * f + 1] + m;
             out[2 * f] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
@@ -148,7 +148,19 @@ static void mixSfx(int16_t *out, uint32_t frames)
 }
 
 /* the maxmod stream callback, in the interrupt: `length` stereo samples of 16 bits */
+uint32_t g_ndsMixWorst; /* ticks of the slowest stream callback since the statistics page read it */
+extern uint32_t ndsTicks(void);
+static mm_word streamCallbackBody(mm_word length, mm_addr dest, mm_stream_formats format);
 static mm_word streamCallback(mm_word length, mm_addr dest, mm_stream_formats format)
+{
+    const uint32_t t0 = ndsTicks();
+    const mm_word r = streamCallbackBody(length, dest, format);
+    const uint32_t dt = ndsTicks() - t0;
+    if (dt > g_ndsMixWorst) g_ndsMixWorst = dt;
+    return r;
+}
+
+static mm_word streamCallbackBody(mm_word length, mm_addr dest, mm_stream_formats format)
 {
     (void)format;
     uint8_t *out = (uint8_t *)dest;
