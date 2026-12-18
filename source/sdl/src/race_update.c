@@ -66,8 +66,19 @@ void UpdateTrackObjects(CollectEffect *buf)  /* EAX */
  * a global player pointer and return the player index in EDX.
  * For our translation, we explicitly loop through 5 players.
  */
+#ifdef SONICR_NDS /* statistics page 2: the bots' tick by part (ticks added to g_ndsLogic[11..14]) */
+extern uint32_t ndsTicks(void);
+extern uint32_t g_ndsLogic[16];
+#define BT_BEGIN() uint32_t bt0 = ndsTicks()
+#define BT(n) do { const uint32_t bt1 = ndsTicks(); g_ndsLogic[n] += bt1 - bt0; bt0 = bt1; } while (0)
+#else
+#define BT_BEGIN() ((void)0)
+#define BT(n) ((void)0)
+#endif
+
 void Update5PlayerRacePhysics(void)
 {
+    BT_BEGIN();
     if (g_introCountdown == 0) {
         if (g_autoSteerFlag != 0) {
             g_autoSteerFlag--;
@@ -112,6 +123,7 @@ void Update5PlayerRacePhysics(void)
         }
 
         AdjustRubberBandAI();
+        BT(11);
 
         /* Per-player update loop: TrackSurfaceAI → PlayerPhysicsMain → UpdatePlayerMovement
          * Binary starts at edx=4 (player 1) — human player 0 is handled by
@@ -119,8 +131,11 @@ void Update5PlayerRacePhysics(void)
         for (int i = 1; i < 5; i++) {
             Player *player = &g_playerBase[i];
             TrackSurfaceAI(player);
+            BT(12);
             PlayerPhysicsMain(player);
+            BT(13);
             UpdatePlayerMovement(player);
+            BT(14);
         }
     }
     else if (g_raceSubMode == SUBMODE_TAG && g_introCountdown < 0x3C) {

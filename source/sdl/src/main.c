@@ -1537,7 +1537,7 @@ race_start:
             #define PLAYER_PTR(i) (&g_playerBase[(i)])
 #ifdef SONICR_NDS /* statistics page 2: where the logic's time goes (ticks, per block) */
             extern uint32_t ndsTicks(void);
-            extern uint32_t g_ndsLogic[8];
+            extern uint32_t g_ndsLogic[16];
             uint32_t lp0 = ndsTicks();
 #define LP(n) do { const uint32_t lp1 = ndsTicks(); g_ndsLogic[n] += lp1 - lp0; lp0 = lp1; } while (0)
 #else
@@ -1654,15 +1654,19 @@ race_start:
             }
             LP(5);
             UpdateTrackObjects(g_collectEffectBuf);      /* 0x4C970A: EAX=0x907F20 */
+            LP(6);
             UpdateMissiles();                            /* l0x480D74 */
             UpdateTrackWorld();
+            LP(7);
             AnimateTrackObjects();
+            LP(8);
             UpdatePlayfieldGridPositions();
+            LP(9);
             if (g_raceType != RACE_TIMEATTACK && g_postRaceCameraMode == 0) {
                 UpdateRaceObjects();
                 UpdateRaceRings();
             }
-            LP(6);
+            LP(10);
             if (g_netSessionActive != 0 && g_netGameStarted != 0 &&
                 g_netGameStartState == 1 &&
                 g_netCharSelectState != 4 && g_netCharSelectState != 3)
