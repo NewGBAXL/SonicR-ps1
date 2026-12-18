@@ -143,6 +143,7 @@ void ndsFrontDraw(void)
     }
     if (g_srFrontLogo.active) (void)logoTex();
     ndsFrontCommit();
+    if (g_srFrontLogo.active) ndsSubCaptureBackground(g_srFrontLogo.tpage & 0x19F, g_srFrontLogo.clut); /* the bottom screen's background */
 
     glClearColor(0, 0, 0, 31);
     MATRIX_CONTROL = GL_PROJECTION;

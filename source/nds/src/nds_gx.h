@@ -65,6 +65,7 @@ void ndsSubToConsole(void);
 void ndsSubToGraphics(void);
 int ndsSubIsGraphics(void);
 void ndsSubHud(const struct SrHudQuad *q, int n);  /* a race frame's minimap and ladder (graphics mode) */
+void ndsSubCaptureBackground(unsigned tpage, unsigned clut); /* the title's picture, once */
 void ndsSubEndFrame(void);                         /* after each frame: blanks the picture when no race drew it */
 
 #endif

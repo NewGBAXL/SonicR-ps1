@@ -1,11 +1,13 @@
 /*
  * sub_nds.c — the bottom screen: graphics (the default) or the statistics console (a touch).
  *
- * Graphics: a 256 x 192 8-bit bitmap on sub BG3 (banks H + I, the console's bank and the 16 KiB after it). The race's
- * minimap is the game's 96 x 80 texel map at 2x (192 x 160, centred), its player dots 16 x 16 at 1x (a PC pixel is one
- * pixel here, as the map is 2x of the console's), the viewport player's ringed in white; the position ladder is the
- * console's own layout at 1x (the same pixels as on the PlayStation). The texels come from the PlayStation VRAM
- * shadow (tex_nds.c ndsTexel); the 15-bit colours are given palette indices on first use (index 0 = transparent).
+ * Graphics: the DS's 2D engine (sub BG3) shows a 256 x 192 8-bit bitmap in banks H + I (the console's bank and the 16 KiB
+ * after it). The engine does the display; the CPU only writes the pixels, and only what changed: the background (the
+ * title's picture, taken once when the title shows it) and the minimap (the game's 96 x 80 texels at 1x, centred) are
+ * composed once; each race frame puts back the rectangles the last frame's sprites covered and draws the new ones (the
+ * racers' dots at the size the game gives them, the position ladder at the console's pixels), and copies only those
+ * rectangles to video memory. The texels come from the PlayStation VRAM shadow (tex_nds.c ndsTexel); colours get palette
+ * indices on first use (index 0 = transparent), the background has a fixed 100-colour range at the top of the palette.
  * game/hud.c tags the quads (SrHudQuad.group); the main screen's HUD skips the tagged ones.
  *
  * Console: consoleInit again on bank H (the bitmap overwrote it); the statistics are rewritten by platform_nds.c.
@@ -20,18 +22,22 @@
 #define FB_H 192
 #define MAP_W 96
 #define MAP_H 80
-#define MAP_X ((FB_W - MAP_W * 2) / 2)
-#define MAP_Y ((FB_H - MAP_H * 2) / 2)
+#define MAP_X ((FB_W - MAP_W) / 2)
+#define MAP_Y ((FB_H - MAP_H) / 2)
+#define BG_BASE 156 /* palette indices 156..255: the background's fixed 5 x 5 x 4 colours; 1..155 are the sprites' */
 
-static uint8_t s_fb[FB_W * FB_H] __attribute__((aligned(4)));
+static uint8_t s_fb[FB_W * FB_H] __attribute__((aligned(4)));  /* what the screen shows */
+static uint8_t s_bg[FB_W * FB_H] __attribute__((aligned(4)));  /* the background (index 0 where there is none yet) */
 static uint16_t s_pal[256];
 static uint8_t s_idx[32768];
 static unsigned s_nPal;
 static int s_palDirty;
 static int s_graphics;
-static int s_drawn;   /* a race frame drew the picture */
-static int s_blank;   /* the picture on the screen is the blank one */
+static int s_drawn;     /* a race frame drew the picture */
+static int s_valid;     /* s_fb holds a composed picture (with s_mapShown) */
+static int s_mapShown;
 static unsigned s_rev = 0xFFFFFFFFu;
+static int s_bgDone;
 
 static uint8_t s_map[MAP_H][MAP_W];
 static int s_mapOk;
@@ -42,6 +48,11 @@ static uint8_t s_mapU, s_mapV;
 static struct { uint16_t tpage, clut; uint8_t u, v, w, h; uint8_t pix[24 * 24]; } s_spr[NSPR];
 static unsigned s_nSpr;
 
+struct Rect { int x0, y0, x1, y1; };
+#define NRECT 48
+static struct Rect s_prev[NRECT], s_cur[NRECT];
+static int s_nPrev, s_nCur;
+
 static PrintConsole s_cons;
 
 static int palIndex(uint32_t t)
@@ -49,7 +60,7 @@ static int palIndex(uint32_t t)
     if (!(t & 0x80000000u)) return 0;
     const unsigned c = t & 0x7FFFu;
     if (s_idx[c]) return s_idx[c];
-    if (s_nPal >= 255) return 1; /* more than 255 colours: the first one (the HUD's art is far below that) */
+    if (s_nPal >= BG_BASE - 1) return 1; /* more colours than the range holds: white (the HUD's art is far below that) */
     s_nPal++;
     s_idx[c] = (uint8_t)s_nPal;
     s_pal[s_nPal] = (uint16_t)(c | 0x8000u);
@@ -57,13 +68,17 @@ static int palIndex(uint32_t t)
     return (int)s_nPal;
 }
 
-static void loadPalette(void)
+static void bgPalette(void)
 {
-    memcpy(BG_PALETTE_SUB, s_pal, sizeof s_pal);
-    s_palDirty = 0;
+    for (int r = 0; r < 5; r++)
+        for (int g = 0; g < 5; g++)
+            for (int b = 0; b < 4; b++) { /* dimmed to 70 % so that the minimap and the ladder stand out */
+                const unsigned R = (unsigned)r * 31 / 4 * 7 / 10, G = (unsigned)g * 31 / 4 * 7 / 10, B = (unsigned)b * 31 / 3 * 7 / 10;
+                s_pal[BG_BASE + r * 20 + g * 4 + b] = (uint16_t)(R | G << 5 | B << 10 | 0x8000u);
+            }
 }
 
-/* a new set of uploads: start the palette and every cached picture again */
+/* a new set of uploads: start the sprites' palette and every cached picture again */
 static void resetCaches(void)
 {
     memset(s_idx, 0, sizeof s_idx);
@@ -71,7 +86,9 @@ static void resetCaches(void)
     s_nPal = 0;
     s_nSpr = 0;
     s_mapOk = 0;
-    palIndex(0x80007FFFu); /* index 1: white, for the ring */
+    s_valid = 0;
+    palIndex(0x80007FFFu);
+    bgPalette();
     s_palDirty = 1;
     s_rev = g_ndsVramRev;
 }
@@ -96,81 +113,122 @@ static const uint8_t *sprite(const struct SrHudQuad *q)
     return s_spr[s_nSpr++].pix;
 }
 
-static void blit(const uint8_t *pix, int stride, int w, int h, int dx, int dy)
+/* the sprite at dw x dh (nearest texel), transparent where its index is 0; the rectangle it covers is noted */
+static void blit(const uint8_t *pix, int sw, int sh, int dx, int dy, int dw, int dh)
 {
-    for (int y = 0; y < h; y++) {
+    for (int y = 0; y < dh; y++) {
         const int yy = dy + y;
         if (yy < 0 || yy >= FB_H) continue;
-        for (int x = 0; x < w; x++) {
+        const uint8_t *row = pix + (y * sh / dh) * 24;
+        for (int x = 0; x < dw; x++) {
             const int xx = dx + x;
-            const uint8_t p = pix[y * stride + x];
+            const uint8_t p = row[x * sw / dw];
             if (p && xx >= 0 && xx < FB_W) s_fb[yy * FB_W + xx] = p;
         }
     }
-}
-
-static void ring(int cx, int cy, int half)
-{
-    for (int i = -half; i < half; i++) {
-        const int px[4][2] = {{cx + i, cy - half}, {cx + i, cy + half - 1}, {cx - half, cy + i}, {cx + half - 1, cy + i}};
-        for (int k = 0; k < 4; k++)
-            if (px[k][0] >= 0 && px[k][0] < FB_W && px[k][1] >= 0 && px[k][1] < FB_H) s_fb[px[k][1] * FB_W + px[k][0]] = 1;
+    if (s_nCur < NRECT) {
+        struct Rect *r = &s_cur[s_nCur++];
+        r->x0 = dx < 0 ? 0 : dx, r->y0 = dy < 0 ? 0 : dy;
+        r->x1 = dx + dw > FB_W ? FB_W : dx + dw, r->y1 = dy + dh > FB_H ? FB_H : dy + dh;
     }
 }
 
-static void upload(void)
+/* the picture without sprites: background, then the map over its rectangle */
+static void baseRow(int y, int x0, int x1)
 {
-    if (s_palDirty) loadPalette();
-    const uint32_t *src = (const uint32_t *)s_fb;
-    volatile uint32_t *dst = (volatile uint32_t *)BG_GFX_SUB;
-    for (int i = 0; i < FB_W * FB_H / 4; i++) dst[i] = src[i];
+    memcpy(&s_fb[y * FB_W + x0], &s_bg[y * FB_W + x0], (size_t)(x1 - x0));
+    if (s_mapShown && y >= MAP_Y && y < MAP_Y + MAP_H) {
+        const int a = x0 > MAP_X ? x0 : MAP_X, b = x1 < MAP_X + MAP_W ? x1 : MAP_X + MAP_W;
+        if (a < b) memcpy(&s_fb[y * FB_W + a], &s_map[y - MAP_Y][a - MAP_X], (size_t)(b - a));
+    }
+}
+
+/* rows y0..y1 and columns x0..x1 (rounded out to words) of s_fb to the screen's memory */
+static void uploadRect(int x0, int y0, int x1, int y1)
+{
+    x0 &= ~3, x1 = (x1 + 3) & ~3;
+    if (x1 > FB_W) x1 = FB_W;
+    if (y1 > FB_H) y1 = FB_H;
+    for (int y = y0; y < y1; y++) {
+        const uint32_t *src = (const uint32_t *)&s_fb[y * FB_W + x0];
+        volatile uint32_t *dst = (volatile uint32_t *)((uint8_t *)BG_GFX_SUB + y * FB_W + x0);
+        for (int i = 0; i < (x1 - x0) / 4; i++) dst[i] = src[i];
+    }
+}
+
+static void fullDraw(void)
+{
+    for (int y = 0; y < FB_H; y++) baseRow(y, 0, FB_W);
+    if (s_palDirty) memcpy(BG_PALETTE_SUB, s_pal, sizeof s_pal), s_palDirty = 0;
+    uploadRect(0, 0, FB_W, FB_H);
+    s_nPrev = 0;
+    s_valid = 1;
+}
+
+/* the title's picture as the background (taken once: the first title frame, which names its page) */
+void ndsSubCaptureBackground(unsigned tpage, unsigned clut)
+{
+    if (s_bgDone) return;
+    s_bgDone = 1;
+    for (int y = 0; y < FB_H; y++)
+        for (int x = 0; x < FB_W; x++) {
+            const uint32_t t = ndsTexel(tpage, clut, x, y);
+            if (!(t & 0x80000000u)) continue;
+            const unsigned c = t & 0x7FFFu, r = (c & 31) * 5 / 32, g = ((c >> 5) & 31) * 5 / 32, b = ((c >> 10) & 31) * 4 / 32;
+            s_bg[y * FB_W + x] = (uint8_t)(BG_BASE + r * 20 + g * 4 + b);
+        }
+    if (s_graphics) fullDraw();
 }
 
 void ndsSubHud(const struct SrHudQuad *q, int n)
 {
     if (!s_graphics) return;
     if (s_rev != g_ndsVramRev) resetCaches();
-    memset(s_fb, 0, sizeof s_fb);
-    int mapX0 = 0, mapY0 = 0, haveMap = 0;
-    for (int i = 0; i < n; i++) { /* the map first */
-        if (q[i].group != 1) continue;
-        if (q[i].w != MAP_W || q[i].h != MAP_H) continue;
+    int mapX0 = 0, mapY0 = 0, haveMap = 0, redraw = !s_valid;
+    for (int i = 0; i < n; i++) {
+        if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
         if (!s_mapOk || s_mapClut != q[i].clut || s_mapU != q[i].u || s_mapV != q[i].v) {
             readRect(q[i].tpage, q[i].clut, q[i].u, q[i].v, MAP_W, MAP_H, &s_map[0][0], MAP_W);
             s_mapOk = 1, s_mapClut = q[i].clut, s_mapU = q[i].u, s_mapV = q[i].v;
+            redraw = 1;
         }
         mapX0 = q[i].x0, mapY0 = q[i].y0, haveMap = 1;
-        for (int y = 0; y < MAP_H; y++)
-            for (int x = 0; x < MAP_W; x++) {
-                uint8_t *d = &s_fb[(MAP_Y + y * 2) * FB_W + MAP_X + x * 2];
-                d[0] = d[1] = d[FB_W] = d[FB_W + 1] = s_map[y][x];
-            }
     }
+    if (haveMap != s_mapShown) redraw = 1;
+    s_mapShown = haveMap;
+    if (redraw) fullDraw();
+    /* put back what the last frame's sprites covered */
+    for (int i = 0; i < s_nPrev; i++)
+        for (int y = s_prev[i].y0; y < s_prev[i].y1; y++) baseRow(y, s_prev[i].x0, s_prev[i].x1);
+    s_nCur = 0;
     if (haveMap)
-        for (int i = 0; i < n; i++) { /* the dots: centred where the game put them (a PC pixel = a pixel here) */
+        for (int i = 0; i < n; i++) { /* the dots: centred where the game put them, at the size it gave them */
             if (q[i].group != 2) continue;
             const uint8_t *s = sprite(&q[i]);
             if (!s) continue;
-            const int cx = MAP_X + (q[i].x0 + q[i].x1) - 2 * mapX0, cy = MAP_Y + (q[i].y0 + q[i].y1) - 2 * mapY0;
-            blit(s, 24, q[i].w, q[i].h, cx - q[i].w / 2, cy - q[i].h / 2);
-            if (q[i].x1 - q[i].x0 >= 9) ring(cx, cy, q[i].w / 2 + 1); /* the viewport player's dot is the bigger one */
+            const int dw = q[i].x1 - q[i].x0, dh = q[i].y1 - q[i].y0;
+            const int cx = MAP_X + (q[i].x0 + q[i].x1) / 2 - mapX0, cy = MAP_Y + (q[i].y0 + q[i].y1) / 2 - mapY0;
+            blit(s, q[i].w, q[i].h, cx - dw / 2, cy - dh / 2, dw, dh);
         }
     for (int i = 0; i < n; i++) { /* the ladder: the console's pixels */
         if (q[i].group != 3) continue;
         const uint8_t *s = sprite(&q[i]);
-        if (s) blit(s, 24, q[i].w, q[i].h, q[i].x0, q[i].y0);
+        if (s) blit(s, q[i].w, q[i].h, q[i].x0, q[i].y0, q[i].w, q[i].h);
     }
-    upload();
+    if (s_palDirty) memcpy(BG_PALETTE_SUB, s_pal, sizeof s_pal), s_palDirty = 0;
+    for (int i = 0; i < s_nPrev; i++) uploadRect(s_prev[i].x0, s_prev[i].y0, s_prev[i].x1, s_prev[i].y1);
+    for (int i = 0; i < s_nCur; i++) uploadRect(s_cur[i].x0, s_cur[i].y0, s_cur[i].x1, s_cur[i].y1);
+    memcpy(s_prev, s_cur, sizeof(struct Rect) * (unsigned)s_nCur);
+    s_nPrev = s_nCur;
     s_drawn = 1;
-    s_blank = 0;
 }
 
+/* a frame with no race picture (menus, loads): the background alone */
 void ndsSubEndFrame(void)
 {
-    if (s_graphics && !s_drawn && !s_blank) {
-        memset(s_fb, 0, sizeof s_fb);
-        upload();
-        s_blank = 1;
+    if (s_graphics && !s_drawn && (s_mapShown || s_nPrev || !s_valid)) {
+        s_mapShown = 0;
+        fullDraw();
     }
     s_drawn = 0;
 }
@@ -189,9 +247,8 @@ void ndsSubToGraphics(void)
     REG_BG3X_SUB = 0, REG_BG3Y_SUB = 0;
     s_graphics = 1;
     resetCaches();
-    memset(s_fb, 0, sizeof s_fb);
-    upload();
-    s_blank = 1;
+    s_mapShown = 0;
+    fullDraw();
 }
 
 void ndsSubToConsole(void)
