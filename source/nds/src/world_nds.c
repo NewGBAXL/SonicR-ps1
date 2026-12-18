@@ -40,6 +40,7 @@ extern int g_farClipDepth;
 const uint8_t *sr_coursePack(uint32_t *generation);
 
 NdsGxStats g_ndsGx;
+static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex room, polygon room, no texture (statistics page 1) */
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
 #define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-18: 40 % was tried, back to 30 for stability; plan D18 had 60 %) */
@@ -252,15 +253,32 @@ static void loadLimb(const struct SrRacerLimb *L)
     MATRIX_LOAD4x3 = L->t[2] * (1024 >> VIEW_SHIFT);
 }
 
-static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, unsigned uv)
+static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, int u, int t)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = ((uv & 0xFF) << 4) | (((uv >> 8) & 0xFF) << 4) << 16;
+    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)t << 16);
     GFX_VERTEX16 = ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x;
     GFX_VERTEX16 = (uint16_t)v->z;
 }
 
 static struct SrRacerDraw s_racers[SR_RACERS];
+
+/* The racer faces' texture coordinates, in 1/16 texel, pulled 1/8 texel inside the face's cell on every side as the
+ * ground's are (texCorners): the rasteriser's rounding at a cell's edge sampled the neighbouring cell of the shared page,
+ * a thin seam of another texture on Sonic. The texels are inclusive (the far corner sits on the texel's far edge), so each
+ * axis maps [min, max] to [min * 16 + 2, (max + 1) * 16 - 2] linearly; the reciprocal table avoids a division per vertex. */
+static uint32_t s_recip[256];
+static void recipInit(void)
+{
+    for (unsigned i = 1; i < 256; i++) s_recip[i] = 65536u / i;
+    s_recip[0] = 0;
+}
+static inline int uvAxis(int c, int mn, int mx)
+{
+    if (mx == mn) return mn * 16 + 8;
+    const int lo = mn * 16 + 2, span = (mx + 1) * 16 - 2 - lo;
+    return lo + (int)((((uint32_t)(c - mn) * (uint32_t)span) * s_recip[mx - mn]) >> 16);
+}
 
 /* The PlayStation's vertex colour is neutral at 16 of 31 and goes up to twice the texel; the DS's modulation stops at
  * the texel (31), so the old doubling clamped every vertex above neutral to full and only the darker side of the
@@ -299,6 +317,7 @@ static inline uint32_t gxLight(uint32_t c, unsigned mx)
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
 static void drawRacers(int32_t far, int *verts)
 {
+    if (!s_recip[1]) recipInit();
     sr_racersLoad(); /* reads the race's racer packs when the set changed (once per race) */
     int n = sr_racersFrame(s_racers, far);
     g_ndsGx.racers = n;
@@ -327,10 +346,19 @@ static void drawRacers(int32_t far, int *verts)
                     if (!ts->tex) { dbg->noTex++; continue; }
                     if (ts->tex != lastTex) { GFX_TEX_FORMAT = ts->tex; lastTex = ts->tex; }
                     if (ts->pal != lastPal) { GFX_PAL_FORMAT = ts->pal; lastPal = ts->pal; }
-                    cvtx(&m->verts[f->v0], gxLight(rd->light[f->v0], lmx), f->u0 | (unsigned)f->t0 << 8);
-                    cvtx(&m->verts[f->v1], gxLight(rd->light[f->v1], lmx), f->u1 | (unsigned)f->t1 << 8);
-                    cvtx(&m->verts[f->v2], gxLight(rd->light[f->v2], lmx), f->u2 | (unsigned)f->t2 << 8);
-                    if (quad) cvtx(&m->verts[f->v3], gxLight(rd->light[f->v3], lmx), f->u3 | (unsigned)f->t3 << 8);
+                    int umn = f->u0, umx = f->u0, tmn = f->t0, tmx = f->t0;
+                    const int nv = quad ? 4 : 3;
+                    const uint8_t fu[4] = {f->u0, f->u1, f->u2, f->u3}, ft[4] = {f->t0, f->t1, f->t2, f->t3};
+                    for (int i = 1; i < nv; i++) {
+                        if (fu[i] < umn) umn = fu[i];
+                        if (fu[i] > umx) umx = fu[i];
+                        if (ft[i] < tmn) tmn = ft[i];
+                        if (ft[i] > tmx) tmx = ft[i];
+                    }
+                    cvtx(&m->verts[f->v0], gxLight(rd->light[f->v0], lmx), uvAxis(fu[0], umn, umx), uvAxis(ft[0], tmn, tmx));
+                    cvtx(&m->verts[f->v1], gxLight(rd->light[f->v1], lmx), uvAxis(fu[1], umn, umx), uvAxis(ft[1], tmn, tmx));
+                    cvtx(&m->verts[f->v2], gxLight(rd->light[f->v2], lmx), uvAxis(fu[2], umn, umx), uvAxis(ft[2], tmn, tmx));
+                    if (quad) cvtx(&m->verts[f->v3], gxLight(rd->light[f->v3], lmx), uvAxis(fu[3], umn, umx), uvAxis(ft[3], tmn, tmx));
                     *verts += quad ? 4 : 3;
                     faces++;
                     dbg->faces++;
@@ -527,7 +555,8 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
         const int32_t br = id >> 5, bc = id & 31, vz = blkZ[blkSorted[bi]];
         {
             const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
-            if (*verts + 4 > VERTEX_BUDGET || *faces >= POLY_BUDGET || *faces - polyStart >= GROUND_POLY_CAP) { g_ndsGx.skipped++; continue; }
+            if (*verts + 4 > VERTEX_BUDGET) { g_ndsGx.skipped++; skipV++; continue; }
+            if (*faces >= POLY_BUDGET || *faces - polyStart >= GROUND_POLY_CAP) { g_ndsGx.skipped++; skipP++; continue; }
             const int cheap = *verts + 16 * 4 > GROUND_CAP;
             const int xa = (int16_t)(x0 >> 4), xb = (int16_t)((x0 + 4 * g->sx) >> 4);
             const int za = (int16_t)(z0 >> 4), zb = (int16_t)((z0 + 4 * g->sz) >> 4);
@@ -1003,6 +1032,7 @@ void ndsWorldDraw(void)
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
     int verts = 0;
     int faces = 0, skipped = 0;
+    skipV = skipP = skipT = 0;
     /* the ground first: its depth is behind everything, so only the room it takes matters, and drawn last it was
      * the first thing the full vertex memory dropped */
     drawGround(m, cx, cy, cz, far, &verts, &faces);
@@ -1045,14 +1075,15 @@ void ndsWorldDraw(void)
             const unsigned lodStep = cand[c].z > far * 65 / 100 ? 3u : cand[c].z > far * 35 / 100 ? 2u : 1u;
             for (unsigned k = 0; k < p->fcount;) {
                 FIFO_SAMPLE();
-                if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); break; }
+                if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); skipV += (int)(p->fcount - k); break; }
+                if (faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); skipP += (int)(p->fcount - k); break; }
                 const unsigned ti = f[k].tref;
                 unsigned run = 1;
                 while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x80) == 0) run++;
                 const unsigned last = k + run - 1;
                 const struct SrStripFace *fk = &f[k];
                 k += run;
-                if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                if (ti >= slotCount || !slot[ti].tex) { skipped++; skipT++; continue; }
                 const struct SrVertex *q0 = &v[2 * (k - run)], *q1 = &v[2 * (k - run) + 1], *q2 = &v[2 * last + 3], *q3 = &v[2 * last + 2];
                 int32_t z0 = 0, z1 = 0, z2 = 0, z3 = 0;
                 if (fading) {
@@ -1122,9 +1153,11 @@ void ndsWorldDraw(void)
                     for (unsigned k = 0; k < nf; k++, f++) {
                         FIFO_SAMPLE();
                         if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
-                        if (verts + 4 > VERTEX_BUDGET || faces + g_ndsGx.racerFaces >= POLY_BUDGET || decoFaces >= POLY_BUDGET * 35 / 100) { skipped++; continue; }
+                        /* no separate cap for the decorations any more (user, 2026-12-18): they come last, after the ground, the racers and the track */
+                        if (verts + 4 > VERTEX_BUDGET) { skipped++; skipV++; continue; }
+                        if (faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped++; skipP++; continue; }
                         unsigned ti = f->tref;
-                        if (ti >= slotCount || !slot[ti].tex) { skipped++; continue; }
+                        if (ti >= slotCount || !slot[ti].tex) { skipped++; skipT++; continue; }
                         const unsigned hi = f->hi;
                         const unsigned s0 = f->i0 | ((hi & 1u) << 8), s1 = f->i1 | ((hi & 2u) << 7),
                                        s2 = f->i2 | ((hi & 4u) << 6), s3 = quad ? f->i3 | ((hi & 8u) << 5) : s2;
@@ -1163,6 +1196,7 @@ void ndsWorldDraw(void)
     g_ndsGx.parts = (int)nc;
     g_ndsGx.faces = faces;
     g_ndsGx.skipped = skipped;
+    g_ndsGx.skipV = skipV, g_ndsGx.skipP = skipP, g_ndsGx.skipT = skipT;
 
     glFlush(0); /* swap at the next vertical blank */
 }

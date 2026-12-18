@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     int parts;        /* parts that passed the cull */
     int faces;        /* faces sent */
+    int skipV, skipP, skipT; /* of the skipped: vertex budget, polygon budget, no texture */
     int skipped;      /* faces dropped: vertex budget or no texture */
     int polyRam;      /* GFX_POLYGON_RAM_USAGE read at the start of a frame (the previous frame's) */
     int vtxRam;       /* GFX_VERTEX_RAM_USAGE, same */

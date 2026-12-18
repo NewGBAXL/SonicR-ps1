@@ -137,7 +137,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
-                snprintf(l[6], 32, "touch = other page");
+                snprintf(l[6], 32, "skip vtx%d pol%d tex%d", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT);
             } else if (page == 3) {
                 snprintf(l[0], 32, "[4/4] racers: chr L/n f noTex p1");
                 for (int i = 0; i < 5; i++) {
