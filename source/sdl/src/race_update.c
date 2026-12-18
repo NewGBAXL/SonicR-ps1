@@ -68,7 +68,7 @@ void UpdateTrackObjects(CollectEffect *buf)  /* EAX */
  */
 #ifdef SONICR_NDS /* statistics page 2: the bots' tick by part (ticks added to g_ndsLogic[11..14]) */
 extern uint32_t ndsTicks(void);
-extern uint32_t g_ndsLogic[16];
+extern uint32_t g_ndsLogic[24];
 #define BT_BEGIN() uint32_t bt0 = ndsTicks()
 #define BT(n) do { const uint32_t bt1 = ndsTicks(); g_ndsLogic[n] += bt1 - bt0; bt0 = bt1; } while (0)
 #else

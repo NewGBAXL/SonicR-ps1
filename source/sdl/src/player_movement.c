@@ -1481,13 +1481,25 @@ static void ApplyGroundedY(Player *player)
  * UpdatePlayerMovement — 0x004d8ab8 — 172 bytes
  * Player pointer from EAX.
  */
+#ifdef SONICR_NDS /* statistics page 2: this function's time by part (ticks added to g_ndsLogic[15..20], all players) */
+extern uint32_t ndsTicks(void);
+extern uint32_t g_ndsLogic[24];
+#define MT_BEGIN() uint32_t mt0 = ndsTicks()
+#define MT(n) do { const uint32_t mt1 = ndsTicks(); g_ndsLogic[n] += mt1 - mt0; mt0 = mt1; } while (0)
+#else
+#define MT_BEGIN() ((void)0)
+#define MT(n) ((void)0)
+#endif
+
 void UpdatePlayerMovement(Player *player)
 {
     if (player == NULL) {
         return;
     }
+    MT_BEGIN();
 
     CollectibleCollision(player);
+    MT(15);
 
     /* Normal (not on a loop) */
     if (player->loopMode == 0) {
@@ -1495,8 +1507,10 @@ void UpdatePlayerMovement(Player *player)
         if (player->_unk_0x1DC == 0) {
             WallCollision(player);
         }
+        MT(16);
 
         GroundCollision(player);
+        MT(17);
 
         if (player->loopMode == 0) {
             SurfaceNormalPhysics(player);
@@ -1506,13 +1520,16 @@ void UpdatePlayerMovement(Player *player)
             }
 
             ApplyGroundedY(player);
+            MT(18);
 
             PositionUpdate(player);
+            MT(19);
         }
     }
     /* On a loop surface (loopMode / player byte 0xA0 != 0) */
     else {        
         UpdateLoopMovement(player);
+        MT(20);
 
         if (player->loopMode == 0) {
             /* Exited loop this frame — sample terrain at player XZ */

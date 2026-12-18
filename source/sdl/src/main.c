@@ -1537,7 +1537,7 @@ race_start:
             #define PLAYER_PTR(i) (&g_playerBase[(i)])
 #ifdef SONICR_NDS /* statistics page 2: where the logic's time goes (ticks, per block) */
             extern uint32_t ndsTicks(void);
-            extern uint32_t g_ndsLogic[16];
+            extern uint32_t g_ndsLogic[24];
             uint32_t lp0 = ndsTicks();
 #define LP(n) do { const uint32_t lp1 = ndsTicks(); g_ndsLogic[n] += lp1 - lp0; lp0 = lp1; } while (0)
 #else

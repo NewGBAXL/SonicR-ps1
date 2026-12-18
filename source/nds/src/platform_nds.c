@@ -78,8 +78,8 @@ void platform_sleep_ms(int ms)
 }
 
 extern uint32_t g_ndsMusicWorst, g_ndsMusicTotal;
-uint32_t g_ndsLogic[16];        /* ticks per block of the logic tick this frame (main.c LP()) */
-static uint32_t s_logicWorst[16]; /* worst frame of each block since the page was drawn */
+uint32_t g_ndsLogic[24];        /* ticks per block of the logic tick this frame (main.c LP()) */
+static uint32_t s_logicWorst[24]; /* worst frame of each block since the page was drawn */
 #define TENTHS_P(t) ((int)(((uint32_t)(t) * 3055u) / 10000u))
 static unsigned s_frames; /* game frames run (counted by platform_frame; the debug boot script is keyed on it) */
 
@@ -108,7 +108,7 @@ void platform_frame(uint32_t frameStartMs)
         static uint32_t t0, n;
         static int worst, shownFps, shownWork;
         g_ndsGx.workMs = work;
-        for (int i = 1; i < 15; i++) { if (g_ndsLogic[i] > s_logicWorst[i]) s_logicWorst[i] = g_ndsLogic[i]; g_ndsLogic[i] = 0; }
+        for (int i = 1; i < 21; i++) { if (g_ndsLogic[i] > s_logicWorst[i]) s_logicWorst[i] = g_ndsLogic[i]; g_ndsLogic[i] = 0; }
         if (work > worst) worst = work;
         n++;
         const uint32_t now = platform_get_time_ms();
@@ -150,14 +150,14 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[6], 32, "hud    %d q%d", TENTHS(q[7] - q[6]), g_ndsGx.fifoAvg[7]);
             } else {
                 const uint32_t *w = s_logicWorst;
-                snprintf(l[0], 32, "[2/3] pos%d hum%d anim%d", TENTHS_P(w[1]), TENTHS_P(w[2]), TENTHS_P(w[5]));
-                snprintf(l[1], 32, "bots%d col%d ai%d", TENTHS_P(w[3]), TENTHS_P(w[11]), TENTHS_P(w[12]));
-                snprintf(l[2], 32, "bphys%d bmove%d mv+cam%d", TENTHS_P(w[13]), TENTHS_P(w[14]), TENTHS_P(w[4]));
-                snprintf(l[3], 32, "trkobj%d msl+wld%d anm%d", TENTHS_P(w[6]), TENTHS_P(w[7]), TENTHS_P(w[8]));
-                snprintf(l[4], 32, "grid%d obj+rings%d", TENTHS_P(w[9]), TENTHS_P(w[10]));
+                snprintf(l[0], 32, "[2/3] bmove%d bphys%d ai%d", TENTHS_P(w[14]), TENTHS_P(w[13]), TENTHS_P(w[12]));
+                snprintf(l[1], 32, "mv+cam%d bcol%d hum%d", TENTHS_P(w[4]), TENTHS_P(w[11]), TENTHS_P(w[2]));
+                snprintf(l[2], 32, "collect%d wall%d ground%d", TENTHS_P(w[15]), TENTHS_P(w[16]), TENTHS_P(w[17]));
+                snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
+                snprintf(l[4], 32, "trkobj%d obj+rings%d", TENTHS_P(w[6]), TENTHS_P(w[10]));
                 snprintf(l[5], 32, "music%d stack%d", TENTHS_P(g_ndsMusicWorst), (int)sr_ndsStackLeft());
                 snprintf(l[6], 32, "w-d %d f%u", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]), s_frames);
-                for (int i = 1; i < 15; i++) s_logicWorst[i] = 0;
+                for (int i = 1; i < 21; i++) s_logicWorst[i] = 0;
                 g_ndsMusicWorst = 0;
             }
             iprintf("\x1b[s");
