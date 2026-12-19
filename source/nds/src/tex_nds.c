@@ -350,6 +350,13 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     out->pal = (uint16_t)(pal >> 4);
 }
 
+/* Every page is laid out at half size each way, by dropping every other texel and row, except the protected ones (the objects'
+ * page: rings, flickies, effects; MISC01) and the sky (its own box-filtered page): the PlayStation's textures are more than the
+ * DS's screen can show and its 512 KiB cannot hold them. make NDS_HALF_ALL=0 goes back to halving only what does not fit. */
+#ifndef NDS_HALF_ALL
+#define NDS_HALF_ALL 1
+#endif
+
 static uint32_t s_fixedBytes; /* pages the plan cannot move (the sky), counted in the plan pass */
 
 /* the sky: the 8-bit 256 x 256 page of four 256 x 64 panels through its CLUT, each 2 x 2 texels averaged into one of a
@@ -391,8 +398,8 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     /* the racers' two shared pages first (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
      * CLUT (0, 510), uploaded with the shared set): made last they were the ones left without room when the course's pages
      * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
-    s_protNow = 1;
-    s_role = 'R'; /* trimmed like the others: the course is bound again once the race's characters are in (world_nds.c) */
+    s_protNow = NDS_HALF_ALL ? 0 : 1; /* halved with everything else; the course is bound again once the race's characters are in (world_nds.c) */
+    s_role = 'R';
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     s_protNow = 0;
@@ -475,8 +482,12 @@ int ndsTexBind(const uint8_t *pack)
     s_protNow = 0;
     s_planning = 0;
     {
+#if NDS_HALF_ALL
+        for (unsigned i = 0; i < s_nplan; i++)
+            if (!s_prot[s_planKey[i]] && !s_shrink[s_planKey[i]]) s_shrink[s_planKey[i]] = 1, g_ndsGx.shrunk++;
+#endif
         uint32_t total = s_fixedBytes;
-        for (unsigned i = 0; i < s_nplan; i++) total += s_planSize[i] >> (s_shrink[s_planKey[i]] ? 2 : 0);
+        for (unsigned i = 0; i < s_nplan; i++) total += s_shrink[s_planKey[i]] ? ((s_planKey[i] >> 5) & 1 ? 16384u : 8192u) : s_planSize[i];
         g_ndsGx.needKb = (int)(total >> 10);
         g_ndsGx.shrunk = 0;
         for (int pass = 0; pass < 2 && total > TEXTURE_BYTES; pass++)
