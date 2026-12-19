@@ -1072,7 +1072,7 @@ void ndsWorldDraw(void)
     drawGround(m, cx, cy, cz, far, &verts, &faces);
     PHASE(2);
     loadProjection(far + far / 2, 0);
-    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2);
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(6);
     s_zBias = 6;
     loadProjection(far + far / 2, 0);
     drawRacers(far, &verts);

@@ -278,6 +278,41 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     out->pal = (uint16_t)(pal >> 4);
 }
 
+static uint32_t s_fixedBytes; /* pages the plan cannot move (the sky), counted in the plan pass */
+
+/* the sky: the 8-bit 256 x 256 page of four 256 x 64 panels through its CLUT, each 2 x 2 texels averaged into one of a
+ * 128 x 128 direct-colour page (32 KiB). Rows 2y and 2y + 1 are of one panel (a panel is 64 rows). */
+static void makeSkySlot(unsigned x0, unsigned y0, unsigned clutX, unsigned clutY, NdsTexSlot *out)
+{
+    out->tex = 0;
+    out->pal = 0;
+    if (s_planning) { s_fixedBytes += 32768; return; }
+    int room = 0;
+    const uint16_t *clut = shadowAt((int)clutX, (int)clutY, &room);
+    if (!clut || room < 256) return;
+    if (s_texTop + 32768 > TEXTURE_BYTES) {
+        g_ndsGx.texFail++;
+        return;
+    }
+    uint16_t *dst = (uint16_t *)((uint8_t *)VRAM_A + s_texTop);
+    for (unsigned dy = 0; dy < 128; dy++) {
+        int ra = 0, rb = 0;
+        const uint16_t *a = shadowAt((int)x0, (int)(y0 + 2 * dy), &ra), *b = shadowAt((int)x0, (int)(y0 + 2 * dy + 1), &rb);
+        for (unsigned dx = 0; dx < 128; dx++) {
+            if (!a || !b || ra < 128 || rb < 128) { dst[dy * 128 + dx] = 0x8000; continue; }
+            const unsigned ha = a[dx], hb = b[dx];
+            const unsigned c0 = clut[ha & 255] & 0x7FFF, c1 = clut[ha >> 8] & 0x7FFF, c2 = clut[hb & 255] & 0x7FFF, c3 = clut[hb >> 8] & 0x7FFF;
+            const unsigned r = ((c0 & 31) + (c1 & 31) + (c2 & 31) + (c3 & 31)) >> 2;
+            const unsigned g = (((c0 >> 5) & 31) + ((c1 >> 5) & 31) + ((c2 >> 5) & 31) + ((c3 >> 5) & 31)) >> 2;
+            const unsigned bl = (((c0 >> 10) & 31) + ((c1 >> 10) & 31) + ((c2 >> 10) & 31) + ((c3 >> 10) & 31)) >> 2;
+            dst[dy * 128 + dx] = (uint16_t)(0x8000u | r | (g << 5) | (bl << 10));
+        }
+    }
+    out->tex = (unsigned)(s_texTop >> 3) | (4u << 20) | (4u << 23) | (7u << 26);
+    s_texTop += 32768;
+    g_ndsGx.pages++;
+}
+
 static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsigned n)
 {
     /* the racers' two shared pages first (render/racers.cpp: PLAYER00 at (320, 256), CLUT (0, 509); PLAYER01 at (448, 256),
@@ -292,13 +327,11 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     const struct SrSkyStats *sk = sr_courseSky();
     g_ndsSkyShift = 0;
     if (sk && sk->valid) {
-        /* the panorama is smooth and the DS screen is smaller: always a quarter of the memory (128 x 128), by its own coordinates */
-        const unsigned skyKey = (unsigned)(((sk->x / 64) | ((sk->y / 256) << 4)) & 31) | (1u << 5);
-        s_shrink[skyKey] = 1, s_codeHalf[skyKey] = 1, s_prot[skyKey] = 1;
+        /* the panorama is smooth and the DS screen is smaller: half size each way, averaged in true colour (dropping texels
+         * left strips: the sky is dithered), as a 128 x 128 direct-colour page, with its own coordinates halved */
         g_ndsSkyShift = 1;
+        makeSkySlot((unsigned)sk->x, (unsigned)sk->y, (unsigned)(sk->clut_x / 16) * 16, (unsigned)sk->clut_y, &s_skyTex);
     }
-    if (sk && sk->valid)
-        makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
     /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
     s_protNow = 1;
     makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
@@ -365,12 +398,13 @@ int ndsTexBind(const uint8_t *pack)
     s_nplan = 0;
     memset(s_shrink, 0, sizeof s_shrink);
     memset(s_prot, 0, sizeof s_prot);
+    s_fixedBytes = 0;
     memset(s_codeHalf, 0, sizeof s_codeHalf);
     layoutCourse(pack, tref, n);
     s_protNow = 0;
     s_planning = 0;
     {
-        uint32_t total = 0;
+        uint32_t total = s_fixedBytes;
         for (unsigned i = 0; i < s_nplan; i++) total += ((s_planKey[i] >> 5) & 1 ? 65536u : 32768u) >> (s_shrink[s_planKey[i]] ? 2 : 0);
         g_ndsGx.needKb = (int)(total >> 10);
         g_ndsGx.shrunk = 0;
