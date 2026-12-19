@@ -21,9 +21,6 @@
 struct SrHudQuad g_srHudQuads[SR_HUD_QUADS];
 #ifdef SONICR_NDS
 int g_srHudGroup;
-#define SR_HUDGROUP_RESET() (g_srHudGroup = 0)
-#else
-#define SR_HUDGROUP_RESET() ((void)0)
 #endif
 int g_srHudCount;
 
@@ -222,7 +219,6 @@ int sr_hudFrame(void)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
-    SR_HUDGROUP_RESET();
     g_srIrisCount = 0;
     /* RenderHUD's demo / replay "R" (hud_full.c, binary 0x4CD71B), its arguments as the game passes them; drawn by
      * the scene (render/envmap.cpp) under the HUD (P09 WP4) */
@@ -248,7 +244,6 @@ int sr_hudView(int vp)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
-    SR_HUDGROUP_RESET();
     g_srIrisCount = 0;
     SetViewportFromConfig(g_viewportArray + vp * 21);
     setEnvR(vp == 0 && g_skipThisFrame == 0 && g_demoMode != DEMO_NONE);
@@ -270,7 +265,6 @@ int sr_hudOverlay(void)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
-    SR_HUDGROUP_RESET();
     g_srIrisCount = 0;
     SetViewportFromConfig(g_viewportArray + 4 * 21);
     DrawPauseOverlay();
