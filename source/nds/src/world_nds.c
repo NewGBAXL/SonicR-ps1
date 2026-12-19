@@ -312,6 +312,12 @@ static const uint8_t *lightMax(const struct SrRacerModel *m)
     return lut;
 }
 
+/* make NDS_RACER_LIGHT=1 CFLAGS: the racers' per-vertex lighting; off by default (flat white = the texel as it is) */
+#ifdef NDS_RACER_LIGHT
+#define RACER_COL(c, lut) gxLight((c), (lut))
+#else
+#define RACER_COL(c, lut) ((void)(c), (void)(lut), 0x7FFFu)
+#endif
 static inline uint32_t gxLight(uint32_t c, const uint8_t *lut)
 {
     return lut[c & 31] | ((uint32_t)lut[(c >> 5) & 31] << 5) | ((uint32_t)lut[(c >> 10) & 31] << 10);
@@ -358,10 +364,10 @@ static void drawRacers(int32_t far, int *verts)
                         if (ft[i] < tmn) tmn = ft[i];
                         if (ft[i] > tmx) tmx = ft[i];
                     }
-                    cvtx(&m->verts[f->v0], gxLight(rd->light[f->v0], lmx), uvAxis(fu[0], umn, umx), uvAxis(ft[0], tmn, tmx));
-                    cvtx(&m->verts[f->v1], gxLight(rd->light[f->v1], lmx), uvAxis(fu[1], umn, umx), uvAxis(ft[1], tmn, tmx));
-                    cvtx(&m->verts[f->v2], gxLight(rd->light[f->v2], lmx), uvAxis(fu[2], umn, umx), uvAxis(ft[2], tmn, tmx));
-                    if (quad) cvtx(&m->verts[f->v3], gxLight(rd->light[f->v3], lmx), uvAxis(fu[3], umn, umx), uvAxis(ft[3], tmn, tmx));
+                    cvtx(&m->verts[f->v0], RACER_COL(rd->light[f->v0], lmx), uvAxis(fu[0], umn, umx), uvAxis(ft[0], tmn, tmx));
+                    cvtx(&m->verts[f->v1], RACER_COL(rd->light[f->v1], lmx), uvAxis(fu[1], umn, umx), uvAxis(ft[1], tmn, tmx));
+                    cvtx(&m->verts[f->v2], RACER_COL(rd->light[f->v2], lmx), uvAxis(fu[2], umn, umx), uvAxis(ft[2], tmn, tmx));
+                    if (quad) cvtx(&m->verts[f->v3], RACER_COL(rd->light[f->v3], lmx), uvAxis(fu[3], umn, umx), uvAxis(ft[3], tmn, tmx));
                     *verts += quad ? 4 : 3;
                     faces++;
                     dbg->faces++;

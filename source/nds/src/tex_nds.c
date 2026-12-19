@@ -163,6 +163,7 @@ static int allocPage(unsigned tpage)
     int x0 = (int)(tpage & 15) * 64;
     if (x0 < SH_X0 || x0 + (int)wide > 1024 || s_texTop + size > TEXTURE_BYTES) {
         s_pageOff[key] = -1;
+        if (g_ndsGx.texFail < 6) g_ndsGx.failPg[g_ndsGx.texFail] = (uint16_t)key;
         g_ndsGx.texFail++;
         return -1;
     }
@@ -170,6 +171,8 @@ static int allocPage(unsigned tpage)
     s_pageOff[key] = (int32_t)s_texTop;
     s_texTop += size;
     g_ndsGx.pages++;
+    if (depth == 1) g_ndsGx.pg8++;
+    else if (depth == 0) g_ndsGx.pg4++;
     return s_pageOff[key];
 }
 
@@ -244,7 +247,7 @@ int ndsTexBind(const uint8_t *pack)
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
     s_texTop = s_palTop = 0;
     s_owner = 1;
-    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = 0;
+    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
 
     /* the banks are written as plain memory, then handed to the 3D engine */
     vramSetBankA(VRAM_A_LCD);
@@ -352,7 +355,7 @@ static void frontReset(void)
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
     s_texTop = s_palTop = 0;
     s_nfs = s_nPending = 0;
-    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = 0;
+    g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
     s_owner = 2;
 }
 
