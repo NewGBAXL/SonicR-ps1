@@ -43,6 +43,7 @@ NdsGxStats g_ndsGx;
 static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex room, polygon room, no texture (statistics page 1) */
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
+#define GROUND_FAR_PCT 60    /* the flat ground's draw distance, % of the PC's */
 #define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-18: 40 % was tried, back to 30 for stability; plan D18 had 60 %) */
 #define NEAR_PLANE    32
 /* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
@@ -227,10 +228,17 @@ static inline uint32_t gxColour(uint32_t c)
     return r | (g << 5) | (b << 10);
 }
 
+/* A page laid out at half size (tex word bit 30, a marker the engine never sees: bind masks it) is addressed by coordinates in the
+ * 256-texel space of the pack, halved here as each vertex is written. (The texture matrix did this at first and every picture
+ * came out wrong.) s_uvSh = 1 while such a page is bound. */
+static int s_uvSh;
+#define TEXWORD(t) ((t) & ~(3u << 30))
+#define UVSH(t) (((t) >> 30) & 1)
+
 static inline void vtx(const struct SrVertex *v, uint32_t colour, int u, int t)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)t << 16);
+    GFX_TEX_COORD = (uint32_t)((u >> s_uvSh) & 0xFFFF) | ((uint32_t)(t >> s_uvSh) << 16);
     GFX_VERTEX16 = ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x;
     GFX_VERTEX16 = (uint16_t)v->z;
 }
@@ -257,7 +265,7 @@ static void loadLimb(const struct SrRacerLimb *L)
 static inline void cvtx(const struct SrCharVertex *v, uint32_t colour, int u, int t)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)t << 16);
+    GFX_TEX_COORD = (uint32_t)((u >> s_uvSh) & 0xFFFF) | ((uint32_t)(t >> s_uvSh) << 16);
     GFX_VERTEX16 = ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x;
     GFX_VERTEX16 = (uint16_t)v->z;
 }
@@ -345,7 +353,7 @@ static void drawRacers(int32_t far, int *verts)
                     if (*verts + 4 > VERTEX_BUDGET) break;
                     const NdsTexSlot *ts = ndsRacerTex(f->page);
                     if (!ts->tex) { dbg->noTex++; continue; }
-                    if (ts->tex != lastTex) { GFX_TEX_FORMAT = ts->tex; lastTex = ts->tex; }
+                    if (ts->tex != lastTex) { GFX_TEX_FORMAT = TEXWORD(ts->tex); s_uvSh = UVSH(ts->tex); lastTex = ts->tex; }
                     if (ts->pal != lastPal) { GFX_PAL_FORMAT = ts->pal; lastPal = ts->pal; }
                     int umn = f->u0, umx = f->u0, tmn = f->t0, tmx = f->t0;
                     const int nv = quad ? 4 : 3;
@@ -439,7 +447,7 @@ static uint32_t s_lastTex, s_lastPal;
 
 static inline void bindTex(const NdsTexSlot *t)
 {
-    if (t->tex != s_lastTex) { GFX_TEX_FORMAT = t->tex; s_lastTex = t->tex; }
+    if (t->tex != s_lastTex) { GFX_TEX_FORMAT = TEXWORD(t->tex); s_uvSh = UVSH(t->tex); s_lastTex = t->tex; }
     if (t->pal != s_lastPal) { GFX_PAL_FORMAT = t->pal; s_lastPal = t->pal; }
 }
 
@@ -488,7 +496,7 @@ typedef struct {
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
     GFX_COLOR = colour;
-    GFX_TEX_COORD = (uint32_t)(u & 0xFFFF) | ((uint32_t)v << 16);
+    GFX_TEX_COORD = (uint32_t)((u >> s_uvSh) & 0xFFFF) | ((uint32_t)(v >> s_uvSh) << 16);
     GFX_VERTEX16 = (uint16_t)x; /* y = 0 in the high half */
     GFX_VERTEX16 = (uint16_t)z;
 }
@@ -499,7 +507,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     const struct SrGridInfo *g = s_grid;
     const int32_t asx = g->sx < 0 ? -g->sx : g->sx, asz = g->sz < 0 ? -g->sz : g->sz;
     const int32_t radius = ((asx + asz) * 4 * 3 / 4) >> 4; /* > half the diagonal of 4 x 4 tiles */
-    const int32_t farG = far;                                /* the same distance as everything else */
+    const int32_t farG = far * GROUND_FAR_PCT / FAR_PERCENT; /* the flat ground sees further (user, 2026-12-19: 60 %): a few quads, far blocks are one each */
     const int32_t span = farG + radius;
     const uint32_t colour = gxColour(g->rgb & 0x7FFF);
     int32_t c0 = (int32_t)(((int64_t)(cx - (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) - 1;
@@ -519,7 +527,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
 
     const ZRow zr = zRow(rv, rv, -cx, -cy, -cz);
-    loadProjection(far + far / 2, 1);
+    loadProjection(farG + farG / 2, 1);
     loadMat(rv, rv, -cx, -cy, -cz);
     GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(4);
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
@@ -961,14 +969,6 @@ void ndsWorldDraw(void)
     if (!pack) return;
     const uint32_t t0 = ndsTicks();
     s_fq = s_fn = 0;
-    { /* the texture matrix: x 0.5, for the pages laid out at half size (their texture word has texgen 1; the others ignore it) */
-        MATRIX_CONTROL = GL_TEXTURE;
-        MATRIX_LOAD4x4 = 0x800; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0;
-        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x800; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0;
-        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x1000; MATRIX_LOAD4x4 = 0;
-        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x1000;
-        MATRIX_CONTROL = GL_MODELVIEW;
-    }
     if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);
