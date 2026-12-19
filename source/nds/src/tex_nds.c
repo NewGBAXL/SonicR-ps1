@@ -150,6 +150,13 @@ static uint16_t s_planKey[96];
 static uint32_t s_planSize[96];  /* bytes a planned page takes at its trimmed size */
 static unsigned s_nplan;
 
+/* a row of bytes into VRAM as halfwords (both addresses even, the count even) */
+static void vramRow16(uint8_t *dst, const uint8_t *src, unsigned bytes)
+{
+    uint16_t *d = (uint16_t *)dst;
+    for (unsigned i = 0; i < bytes / 2; i++) d[i] = (uint16_t)(src[2 * i] | (src[2 * i + 1] << 8));
+}
+
 /* a page at half size each way: every other texel of every other row (the texture matrix halves the coordinates) */
 static void fillPageHalf(unsigned tpage, int off, unsigned depth)
 {
@@ -159,8 +166,9 @@ static void fillPageHalf(unsigned tpage, int off, unsigned depth)
     for (int y = 0; y < 128; y++) {
         int room = 0;
         const uint16_t *src = shadowAt(x0, y0 + y * 2, &room);
-        uint8_t *d = dst + y * rowBytes;
-        if (!src || room < (depth ? 128 : 64)) { memset(d, 0, rowBytes); continue; }
+        uint8_t row[128]; /* built here, then stored 16 bits at a time: the DS's VRAM does not take byte writes (a byte lands in both halves of its halfword) */
+        uint8_t *d = row;
+        if (!src || room < (depth ? 128 : 64)) { memset(row, 0, rowBytes); vramRow16(dst + y * rowBytes, row, rowBytes); continue; }
         if (depth) {
             for (unsigned x = 0; x < 128; x++) d[x] = (uint8_t)(src[x] & 0xFF); /* the even byte of each halfword */
         } else {
@@ -169,6 +177,7 @@ static void fillPageHalf(unsigned tpage, int off, unsigned depth)
                 d[x] = (uint8_t)((h & 15u) | (((h >> 8) & 15u) << 4));
             }
         }
+        vramRow16(dst + y * rowBytes, row, rowBytes);
     }
 }
 
@@ -216,8 +225,9 @@ static void fillPageTrim(unsigned tpage, int off, unsigned depth, unsigned sc, u
     for (unsigned y = 0; y < h; y++) {
         int room = 0;
         const uint16_t *s = shadowAt(x0, y0 + (int)y, &room);
-        if (s && room >= (int)(rowBytes / 2)) memcpy(dst + y * rowBytes, s, rowBytes);
-        else memset(dst + y * rowBytes, 0, rowBytes);
+        uint16_t *d16 = (uint16_t *)(dst + y * rowBytes);
+        if (s && room >= (int)(rowBytes / 2)) for (unsigned i = 0; i < rowBytes / 2; i++) d16[i] = s[i];
+        else for (unsigned i = 0; i < rowBytes / 2; i++) d16[i] = 0;
     }
 }
 
@@ -234,10 +244,11 @@ static void fillPage(unsigned tpage, int off, unsigned wide)
                 uint16_t *d = (uint16_t *)(dst + y * wide * 2);
                 for (unsigned i = 0; i < wide; i++) d[i] = s[i] | 0x8000;
             } else {
-                memcpy(dst + y * wide * 2, s, wide * 2);
+                uint16_t *d = (uint16_t *)(dst + y * wide * 2); /* halfwords: VRAM takes no byte writes */
+                for (unsigned i = 0; i < wide; i++) d[i] = s[i];
             }
         } else {
-            memset(dst + y * wide * 2, 0, wide * 2);
+        { uint16_t *d = (uint16_t *)(dst + y * wide * 2); for (unsigned i = 0; i < wide; i++) d[i] = 0; }
         }
     }
 }
