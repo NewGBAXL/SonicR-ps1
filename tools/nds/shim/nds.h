@@ -62,6 +62,7 @@ extern volatile uint32_t nds_shim_gfx[16];
 #define MATRIX_IDENTITY      nds_shim_gfx[13]
 #define GL_PROJECTION 0
 #define GL_MODELVIEW  2
+#define GL_TEXTURE    3
 #define GL_TEXTURE_2D (1 << 0)
 #define GL_ALPHA_TEST (1 << 2)
 #define GL_BLEND      (1 << 3)

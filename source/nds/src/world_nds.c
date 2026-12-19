@@ -948,6 +948,14 @@ void ndsWorldDraw(void)
     if (!pack) return;
     const uint32_t t0 = ndsTicks();
     s_fq = s_fn = 0;
+    { /* the texture matrix: x 0.5, for the pages laid out at half size (their texture word has texgen 1; the others ignore it) */
+        MATRIX_CONTROL = GL_TEXTURE;
+        MATRIX_LOAD4x4 = 0x800; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0;
+        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x800; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0;
+        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x1000; MATRIX_LOAD4x4 = 0;
+        MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0; MATRIX_LOAD4x4 = 0x1000;
+        MATRIX_CONTROL = GL_MODELVIEW;
+    }
     if (ndsTexTaken()) s_gen = 0xFFFFFFFFu; /* the menus laid out texture memory since: bind the course again */
     if (gen != s_gen) {
         bindCourse(pack);

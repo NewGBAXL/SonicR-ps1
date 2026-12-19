@@ -24,6 +24,9 @@ typedef struct {
     int pages;        /* texture pages in VRAM */
     int pals;         /* palettes in VRAM */
     int texFail;      /* pages that did not fit */
+    int needKb, shrunk; /* texture memory the course's pages would take at full size; pages laid out at half size to fit */
+    int pg4, pg8;     /* pages laid out: 4-bit (32 KiB), 8-bit (64 KiB) */
+    uint16_t failPg[6]; /* the first that did not fit: tpage low 5 bits | depth << 5 */
     int texKb;        /* texture VRAM used, KiB */
     int racers;       /* racers drawn */
     int racerFaces;   /* faces of theirs sent */

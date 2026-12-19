@@ -140,10 +140,19 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[6], 32, "skip vtx%d pol%d tex%d", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT);
             } else if (page == 3) {
                 snprintf(l[0], 32, "[4/4] racers: chr L/n f noTex p1");
-                for (int i = 0; i < 5; i++) {
-                    const struct NdsRacerDbg *d = &g_ndsRacerDbg[i];
-                    if (d->chr) snprintf(l[1 + i], 32, "c%d L%d/%d f%d nt%d p1 %d l%d", d->chr - 1, d->limbsDrawn, d->nlimbs, d->faces, d->noTex, d->page1, d->lodCut);
-                    else l[1 + i][0] = 0;
+                for (int i = 0; i < 3; i++) { /* two racers a line: character, faces, faces without texture */
+                    const struct NdsRacerDbg *a = &g_ndsRacerDbg[2 * i], *b = &g_ndsRacerDbg[2 * i + 1];
+                    l[1 + i][0] = 0;
+                    int o = 0;
+                    if (a->chr) o = snprintf(l[1 + i], 32, "c%d f%d nt%d p1 %d", a->chr - 1, a->faces, a->noTex, a->page1);
+                    if (b->chr && o < 20) snprintf(l[1 + i] + o, 32 - o, " c%d f%d nt%d", b->chr - 1, b->faces, b->noTex);
+                }
+                snprintf(l[4], 32, "pg 4b%d 8b%d need%dK half%d", g_ndsGx.pg4, g_ndsGx.pg8, g_ndsGx.needKb, g_ndsGx.shrunk);
+                l[5][0] = 0;
+                for (int i = 0; i < g_ndsGx.texFail && i < 6; i++) { /* the pages left out: slot column : row : depth */
+                    const unsigned k = g_ndsGx.failPg[i];
+                    const int o = (int)strlen(l[5]);
+                    if (o < 25) snprintf(l[5] + o, 32 - o, "%u:%u:%c ", k & 15, (k >> 4) & 1, (k >> 5) & 1 ? '8' : '4');
                 }
                 snprintf(l[6], 32, "tex %dK fail%d slots %d/%d", g_ndsGx.texKb, g_ndsGx.texFail, g_ndsRacerSlots[0], g_ndsRacerSlots[1]);
             } else if (page == 2) {
