@@ -44,7 +44,11 @@ static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex roo
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
 #define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
-#define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-18: 40 % was tried, back to 30 for stability; plan D18 had 60 %) */
+#define FAR_PERCENT   50     /* the draw distance of the track and the scenery: 50 % of the PC's (user, 2026-12-19; 30 % before, 40 % was tried on 12-18 and went back for stability: watch the polygon / vertex counters) */
+#define OBJ_FAR_PCT   30     /* the rings, the items and the other billboards keep their old reach: 30 % of the PC's */
+#define LOD_ABS_PCT   6      /* the ground's LOD page starts at 6 % of the PC's distance (it was 20 % of the 30 %) */
+#define HUD_DX        16     /* the 1:1 HUD is moved half a DS pixel right and down (GX clip units: 32 a pixel across, 42.7 down) */
+#define HUD_DY        21
 #define NEAR_PLANE    32
 /* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
  * coordinates are large (distant polygons crossing a screen edge flew across the whole screen at world-unit scale). */
@@ -491,7 +495,7 @@ typedef struct {
 
 /* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
 
-#define LOD_PCT 20 /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
+#define LOD_PCT (LOD_ABS_PCT * 100 / FAR_PERCENT) /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
 
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
@@ -725,8 +729,8 @@ static void drawHud(void)
         for (int k = 0; k < 4; k++) {
             const int x = k == 0 || k == 3 ? o->x0 : o->x1, y = k < 2 ? o->y0 : o->y1;
             GFX_TEX_COORD = (uint32_t)((k == 0 || k == 3 ? uL : uR) & 0xFFFF) | ((uint32_t)(k < 2 ? vT : vB) << 16);
-            const int gx = whole ? (x + ax) * 32 - 4096 : skyX(x);
-            const int gy = whole ? 4096 - ((y + ay) * 128) / 3 : skyY(y);
+            const int gx = whole ? (x + ax) * 32 - 4096 + HUD_DX : skyX(x);
+            const int gy = whole ? 4096 - ((y + ay) * 128) / 3 - HUD_DY : skyY(y);
             GFX_VERTEX16 = ((uint32_t)(uint16_t)gy << 16) | (uint16_t)gx;
             GFX_VERTEX16 = (uint16_t)z;
         }
@@ -1238,7 +1242,7 @@ void ndsWorldDraw(void)
     PHASE(4 + pass); /* 4: the track, 5: the decorations */
     }
 
-    drawObjects(far);
+    drawObjects(far * OBJ_FAR_PCT / FAR_PERCENT);
     PHASE(6);
     drawHud();
     PHASE(7);
