@@ -529,6 +529,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
      * take (GROUND_POLY_CAP) is spent on the near ground and the track keeps the rest */
     static uint16_t blkId[1024], blkSorted[1024];
     static uint8_t blkBin[1024];
+    static int32_t blkZ[1024];
     unsigned nblk = 0;
     unsigned bins[17] = {0};
     const int32_t binW = farG / 16 + 1;
@@ -540,7 +541,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
             if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
             int bin = vz < 0 ? 0 : vz / binW;
             if (bin > 15) bin = 15;
-            blkId[nblk] = (uint16_t)(br << 5 | bc), blkBin[nblk] = (uint8_t)bin;
+            blkId[nblk] = (uint16_t)(br << 5 | bc), blkBin[nblk] = (uint8_t)bin, blkZ[nblk] = vz;
             bins[bin + 1]++;
             nblk++;
         }
