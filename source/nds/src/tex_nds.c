@@ -130,6 +130,8 @@ static int s_owner; /* who laid out texture memory: 0 nobody, 1 the race (ndsTex
 
 /* copy a page's rows from the shadow to texture memory at `off` (wide halfwords a row, 256 rows) */
 static uint8_t s_shrink[128];   /* by page key: 1 = laid out at half size each way (a quarter of the memory) */
+int g_ndsSkyShift; /* 1: the sky page is laid out at half size and world_nds.c halves its coordinates itself */
+static uint8_t s_codeHalf[128]; /* half-size pages whose coordinates the drawing code halves (no texture matrix) */
 static uint8_t s_prot[128];     /* pages that are never halved: the racers', the HUD's and the objects' (pixel art drawn one texel a pixel) */
 static int s_protNow;
 static int s_planning;          /* 1 while ndsTexBind only counts the pages it will need */
@@ -270,7 +272,7 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     const uint16_t *e0 = shadowAt((int)(clut & 63) * 16, (int)(clut >> 6), &room);
     const unsigned keyed = (e0 && room > 0 && e0[0] == 0) ? 1u : 0u;
     if (s_shrink[(tpage & 31) | (depth << 5)]) /* half size: 128 x 128 texels, coordinates through the texture matrix (texgen 1) */
-        out->tex = (unsigned)(page >> 3) | (4u << 20) | (4u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29) | (1u << 30);
+        out->tex = (unsigned)(page >> 3) | (4u << 20) | (4u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29) | (s_codeHalf[(tpage & 31) | (depth << 5)] ? 0u : (1u << 30));
     else
         out->tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29);
     out->pal = (uint16_t)(pal >> 4);
@@ -288,6 +290,13 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
     const struct SrSkyStats *sk = sr_courseSky();
+    g_ndsSkyShift = 0;
+    if (sk && sk->valid) {
+        /* the panorama is smooth and the DS screen is smaller: always a quarter of the memory (128 x 128), by its own coordinates */
+        const unsigned skyKey = (unsigned)(((sk->x / 64) | ((sk->y / 256) << 4)) & 31) | (1u << 5);
+        s_shrink[skyKey] = 1, s_codeHalf[skyKey] = 1, s_prot[skyKey] = 1;
+        g_ndsSkyShift = 1;
+    }
     if (sk && sk->valid)
         makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
     /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
@@ -356,12 +365,13 @@ int ndsTexBind(const uint8_t *pack)
     s_nplan = 0;
     memset(s_shrink, 0, sizeof s_shrink);
     memset(s_prot, 0, sizeof s_prot);
+    memset(s_codeHalf, 0, sizeof s_codeHalf);
     layoutCourse(pack, tref, n);
     s_protNow = 0;
     s_planning = 0;
     {
         uint32_t total = 0;
-        for (unsigned i = 0; i < s_nplan; i++) total += ((s_planKey[i] >> 5) & 1 ? 65536u : 32768u);
+        for (unsigned i = 0; i < s_nplan; i++) total += ((s_planKey[i] >> 5) & 1 ? 65536u : 32768u) >> (s_shrink[s_planKey[i]] ? 2 : 0);
         g_ndsGx.needKb = (int)(total >> 10);
         g_ndsGx.shrunk = 0;
         for (int pass = 0; pass < 2 && total > TEXTURE_BYTES; pass++)

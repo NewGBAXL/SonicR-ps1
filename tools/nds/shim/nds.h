@@ -66,6 +66,7 @@ extern volatile uint32_t nds_shim_gfx[16];
 #define GL_TEXTURE_2D (1 << 0)
 #define GL_ALPHA_TEST (1 << 2)
 #define GL_BLEND      (1 << 3)
+#define GL_ANTIALIAS  (1 << 4)
 #define GL_MAX_DEPTH  0x7FFF
 #define POLY_CULL_NONE (3 << 6)
 static inline uint32_t POLY_ALPHA(uint32_t n) { return n << 16; }

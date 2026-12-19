@@ -83,7 +83,7 @@ void ndsGxInit(void)
 {
     glInit();
     /* GL_BLEND: without it the engine ignores a polygon's alpha (1..30) and draws it opaque */
-    glEnable(GL_TEXTURE_2D | GL_ALPHA_TEST | GL_BLEND);
+    glEnable(GL_TEXTURE_2D | GL_ALPHA_TEST | GL_BLEND | GL_ANTIALIAS); /* edge antialiasing: the engine does it on polygon edges at no cost to the CPU */
     glAlphaFunc(0);
     glClearColor(12, 20, 31, 31);   /* sky blue until the sky is drawn */
     glClearPolyID(0);
@@ -705,10 +705,19 @@ static void drawHud(void)
         const int z = -3900 - i;
         GFX_BEGIN = 1;
         GFX_COLOR = gxColour(c15);
+        /* a small element (the ring counter, the ring, the timer, the pause menu's lines) at integer scale: one PlayStation
+         * pixel = one DS pixel, kept against the nearest edge of the screen (or centred); the big ones (a screen-wide
+         * dimming, a bar) keep the 0.8 scale */
+        const int hw = o->x1 - o->x0, hh = o->y1 - o->y0;
+        const int whole = hw <= 200 && hh <= 150;
+        const int cxm = (o->x0 + o->x1) >> 1, cym = (o->y0 + o->y1) >> 1;
+        const int ax = cxm < 107 ? 0 : cxm > 213 ? -64 : -32, ay = cym < 80 ? 0 : cym > 160 ? -48 : -24;
         for (int k = 0; k < 4; k++) {
             const int x = k == 0 || k == 3 ? o->x0 : o->x1, y = k < 2 ? o->y0 : o->y1;
             GFX_TEX_COORD = (uint32_t)((k == 0 || k == 3 ? uL : uR) & 0xFFFF) | ((uint32_t)(k < 2 ? vT : vB) << 16);
-            GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(y) << 16) | (uint16_t)skyX(x);
+            const int gx = whole ? (x + ax) * 32 - 4096 : skyX(x);
+            const int gy = whole ? 4096 - ((y + ay) * 128) / 3 : skyY(y);
+            GFX_VERTEX16 = ((uint32_t)(uint16_t)gy << 16) | (uint16_t)gx;
             GFX_VERTEX16 = (uint16_t)z;
         }
         GFX_END = 0;
@@ -761,9 +770,11 @@ static int32_t heading(int32_t c, int32_t s)
 static inline int skyX(int x) { return x * 128 / 5 - 4096; }
 static inline int skyY(int y) { return 4096 - y * 512 / 15; }
 
+extern int g_ndsSkyShift; /* tex_nds.c */
 static inline void skyVtx(int x, int y, int u, int v)
 {
-    GFX_TEX_COORD = (uint32_t)((u << 4) & 0xFFFF) | ((uint32_t)(v << 4) << 16);
+    const int sh = 4 - g_ndsSkyShift; /* the sky page is half size: its texels are half as many */
+    GFX_TEX_COORD = (uint32_t)((u << sh) & 0xFFFF) | ((uint32_t)(v << sh) << 16);
     GFX_VERTEX16 = ((uint32_t)(uint16_t)skyY(y) << 16) | (uint16_t)skyX(x);
     GFX_VERTEX16 = 0x0FFF; /* the far end of the depth range: everything else is in front */
 }
