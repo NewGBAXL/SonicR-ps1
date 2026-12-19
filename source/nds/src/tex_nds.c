@@ -41,6 +41,8 @@ static uint16_t s_palOff[32768];         /* by CLUT word: palette byte offset / 
 
 static void frontInvalidate(int x, int y, int w, int h);
 
+unsigned g_ndsRacerRev;   /* counts uploads that touched the racers' pages or CLUTs */
+static unsigned s_racerRevDone;
 unsigned g_ndsVramRev; /* counts uploads that changed texels or CLUTs (the bottom screen re-reads its sprites when it moves) */
 
 void ndsVramStore(const void *data, int x, int y, int w, int h)
@@ -69,7 +71,13 @@ void ndsVramStore(const void *data, int x, int y, int w, int h)
             }
         }
     }
-    if (changed) { g_ndsVramRev++; frontInvalidate(x, y, w, h); }
+    if (changed) {
+        g_ndsVramRev++;
+        frontInvalidate(x, y, w, h);
+        /* the racers' two pages (8-bit at (320, 256) and (448, 256)) and their CLUTs (rows 509, 510): the race's characters
+         * are read after the course is bound, and again when a rematch changes them */
+        if ((x < 576 && x + w > 320 && y + h > 256 && y < 512) || (x < 320 && y <= 510 && y + h > 509)) g_ndsRacerRev++;
+    }
 }
 
 /* the shadow row at (x, y) and how many halfwords it holds from there, or NULL */
@@ -423,6 +431,7 @@ int ndsTexBind(const uint8_t *pack)
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
     layoutCourse(pack, tref, n);
     s_nslot = n;
+    s_racerRevDone = g_ndsRacerRev; /* the pages above were read from the shadow as it is */
     g_ndsGx.texKb = (int)(s_texTop >> 10);
 
     vramSetBankA(VRAM_A_TEXTURE);
@@ -437,6 +446,31 @@ const NdsTexSlot *ndsTexSlots(unsigned *count)
 {
     if (count) *count = s_nslot;
     return s_slot;
+}
+
+/* the racers' pages and CLUTs copied again, in place: the characters of the race arrived (or changed) after the bind */
+int ndsRacerDirty(void) { return s_owner == 1 && g_ndsRacerRev != s_racerRevDone; }
+
+void ndsRacerRefresh(void)
+{
+    static const unsigned tp[2] = {(320 / 64) | (1 << 4) | (1 << 7), (448 / 64) | (1 << 4) | (1 << 7)};
+    static const unsigned cl[2] = {509u << 6, 510u << 6};
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    vramSetBankE(VRAM_E_LCD);
+    for (unsigned i = 0; i < 2; i++) {
+        const unsigned key = (tp[i] & 31) | (1u << 5);
+        if (s_pageOff[key] >= 0 && !s_shrink[key]) fillPage(tp[i], s_pageOff[key], 128);
+        if (s_palOff[cl[i]] != 0xFFFE && s_palOff[cl[i]] != 0xFFFF) fillPal(cl[i], 1, (uint32_t)s_palOff[cl[i]] * 16);
+    }
+    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankB(VRAM_B_TEXTURE);
+    vramSetBankC(VRAM_C_TEXTURE);
+    vramSetBankD(VRAM_D_TEXTURE);
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    s_racerRevDone = g_ndsRacerRev;
 }
 
 int g_ndsRacerSlots[2];

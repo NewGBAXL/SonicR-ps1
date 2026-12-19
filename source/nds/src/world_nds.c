@@ -972,6 +972,11 @@ void ndsWorldDraw(void)
         bindCourse(pack);
         s_gen = gen;
     }
+    if (ndsRacerDirty()) { /* nothing of the last frame may still read the texture banks */
+        swiWaitForVBlank();
+        swiWaitForVBlank();
+        ndsRacerRefresh();
+    }
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 
     g_ndsGx.stripFaces = g_ndsGx.stripSame = g_ndsGx.stripUv = 0;
