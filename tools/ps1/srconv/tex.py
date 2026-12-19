@@ -38,6 +38,14 @@ import texanim as A  # noqa: E402
 
 KEY = (0, 31, 0)
 OK_MEAN, OK_P99 = texcensus.OK_MEAN, texcensus.OK_P99
+# The Nintendo DS port (branch nds): 512 KiB of texture memory against the PS1's ~700, so it may take a worse 4-bit fit than the
+# PS1's line (more blocks go 4-bit, fewer pages). Only with these variables set, and then to another --out folder: the PS1's
+# packs and `srconv check` keep texcensus's line. e.g. SRCONV_OK_MEAN=4 SRCONV_OK_P99=16
+import os as _os
+if _os.environ.get("SRCONV_OK_MEAN"):
+    OK_MEAN = float(_os.environ["SRCONV_OK_MEAN"])
+if _os.environ.get("SRCONV_OK_P99"):
+    OK_P99 = float(_os.environ["SRCONV_OK_P99"])
 SLOT_X = [320 + 64 * c for c in range(11)]
 SKY_XY = (SLOT_X[9], 256)
 TILE_XY = [(SLOT_X[7], 256), (SLOT_X[8], 256)]
