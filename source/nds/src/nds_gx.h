@@ -65,6 +65,7 @@ uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v);     /* bit 31 + 
 struct NdsPageInfo { char role; uint8_t bits, half, kb; }; /* who owns a texture page: R racers, M objects, H HUD, G ground, L ground LOD, T the course's, m MISC01, S sky */
 extern struct NdsPageInfo g_ndsPageInfo[24];
 extern int g_ndsPageN;
+extern unsigned g_ndsRacerRev;                                      /* uploads that touched the racers' pages or CLUTs */
 int ndsRacerDirty(void);                                            /* the race's characters were read after the bind */
 void ndsRacerRefresh(void);                                         /* copy their pages and CLUTs again (the engine must be idle) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */

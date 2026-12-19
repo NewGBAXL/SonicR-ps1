@@ -972,10 +972,19 @@ void ndsWorldDraw(void)
         bindCourse(pack);
         s_gen = gen;
     }
-    if (ndsRacerDirty()) { /* nothing of the last frame may still read the texture banks */
-        swiWaitForVBlank();
-        swiWaitForVBlank();
-        ndsRacerRefresh();
+    if (ndsRacerDirty()) {
+        /* the race's characters were read after the bind (or a rematch changed them): once their uploads have stopped for
+         * a few frames the texture memory is laid out again, so each page keeps only what the characters of this race
+         * fill (a page nobody uses takes next to nothing) */
+        static unsigned seen;
+        static int stable;
+        if (g_ndsRacerRev != seen) seen = g_ndsRacerRev, stable = 0;
+        else if (++stable >= 3) {
+            swiWaitForVBlank(); /* nothing of the last frame may still read the texture banks */
+            swiWaitForVBlank();
+            ndsTexBind(pack);
+            stable = 0;
+        }
     }
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 

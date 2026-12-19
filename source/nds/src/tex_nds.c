@@ -392,12 +392,10 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
      * CLUT (0, 510), uploaded with the shared set): made last they were the ones left without room when the course's pages
      * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
     s_protNow = 1;
-    s_role = 'R';
-    s_noTrimNow = 1;
+    s_role = 'R'; /* trimmed like the others: the course is bound again once the race's characters are in (world_nds.c) */
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     s_protNow = 0;
-    s_noTrimNow = 0;
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
     const struct SrSkyStats *sk = sr_courseSky();
