@@ -284,11 +284,13 @@ static inline int uvAxis(int c, int mn, int mx)
  * the texel (31), so the old doubling clamped every vertex above neutral to full and only the darker side of the
  * lighting survived (shadows that looked random). Each model's lighting table is scaled by its brightest value (never
  * below neutral) instead, so the whole range shows. */
-static struct { const void *m; const uint16_t *light; unsigned max; } s_lightMax[SR_RACER_MODELS + 2];
-static unsigned lightMax(const struct SrRacerModel *m)
+static struct { const void *m; const uint16_t *light; unsigned max; uint8_t lut[32]; } s_lightMax[SR_RACER_MODELS + 2];
+/* the model's table: lut[c] = c * 31 / max, built once (the DS has no divide instruction: three library divisions a
+ * vertex were most of a racer face's time) */
+static const uint8_t *lightMax(const struct SrRacerModel *m)
 {
     for (unsigned i = 0; i < SR_RACER_MODELS + 2; i++)
-        if (s_lightMax[i].m == m && s_lightMax[i].light == m->light) return s_lightMax[i].max;
+        if (s_lightMax[i].m == m && s_lightMax[i].light == m->light) return s_lightMax[i].lut;
     unsigned mx = 16;
     const unsigned n = 32u * m->info->nverts;
     for (unsigned i = 0; i < n; i++) {
@@ -301,17 +303,18 @@ static unsigned lightMax(const struct SrRacerModel *m)
     static unsigned next;
     mx = 16 + (mx - 16) / 2; /* half way between the clamp and the full range: the racers stay as bright as before on average */
     s_lightMax[next].m = m, s_lightMax[next].light = m->light, s_lightMax[next].max = mx;
+    for (unsigned i = 0; i < 32; i++) {
+        const unsigned v = i * 31 / mx;
+        s_lightMax[next].lut[i] = (uint8_t)(v > 31 ? 31 : v);
+    }
+    const uint8_t *lut = s_lightMax[next].lut;
     next = (next + 1) % (SR_RACER_MODELS + 2);
-    return mx;
+    return lut;
 }
 
-static inline uint32_t gxLight(uint32_t c, unsigned mx)
+static inline uint32_t gxLight(uint32_t c, const uint8_t *lut)
 {
-    uint32_t r = (c & 31) * 31 / mx, g = ((c >> 5) & 31) * 31 / mx, b = ((c >> 10) & 31) * 31 / mx;
-    if (r > 31) r = 31;
-    if (g > 31) g = 31;
-    if (b > 31) b = 31;
-    return r | (g << 5) | (b << 10);
+    return lut[c & 31] | ((uint32_t)lut[(c >> 5) & 31] << 5) | ((uint32_t)lut[(c >> 10) & 31] << 10);
 }
 
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
@@ -328,7 +331,7 @@ static void drawRacers(int32_t far, int *verts)
         struct NdsRacerDbg *dbg = &g_ndsRacerDbg[r];
         const struct SrRacerDraw *rd = &s_racers[r];
         const struct SrRacerModel *m = rd->model;
-        const unsigned lmx = lightMax(m);
+        const uint8_t *lmx = lightMax(m);
         dbg->chr = m->info->chr + 1, dbg->nlimbs = (uint8_t)rd->nlimbs, dbg->lodCut = rd->lodCut;
         for (unsigned l = 0; l < rd->nlimbs; l++) {
             const struct SrCharLimb *L = &m->limbs[l];
@@ -525,7 +528,7 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
     /* the visible blocks, nearest first (16 distance bins), so that the share of the geometry budget the ground may
      * take (GROUND_POLY_CAP) is spent on the near ground and the track keeps the rest */
     static uint16_t blkId[1024], blkSorted[1024];
-    static int32_t blkZ[1024];
+    static uint8_t blkBin[1024];
     unsigned nblk = 0;
     unsigned bins[17] = {0};
     const int32_t binW = farG / 16 + 1;
@@ -535,17 +538,15 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
             const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
             int32_t vz;
             if (!sphereVisible(m, cx, cy, cz, (x0 + 2 * g->sx) >> 4, 0, (z0 + 2 * g->sz) >> 4, radius, farG, &vz)) continue;
-            blkId[nblk] = (uint16_t)(br << 5 | bc), blkZ[nblk] = vz;
             int bin = vz < 0 ? 0 : vz / binW;
             if (bin > 15) bin = 15;
+            blkId[nblk] = (uint16_t)(br << 5 | bc), blkBin[nblk] = (uint8_t)bin;
             bins[bin + 1]++;
             nblk++;
         }
     for (int i = 0; i < 16; i++) bins[i + 1] += bins[i];
     for (unsigned i = 0; i < nblk; i++) {
-        int bin = blkZ[i] < 0 ? 0 : blkZ[i] / binW;
-        if (bin > 15) bin = 15;
-        blkSorted[bins[bin]++] = (uint16_t)i;
+        blkSorted[bins[blkBin[i]]++] = (uint16_t)i;
     }
     const int polyStart = *faces;
     GFX_BEGIN = 1;
