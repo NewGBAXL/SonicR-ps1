@@ -45,12 +45,18 @@ static int s_mapOk;
 static uint16_t s_mapClut;
 static uint8_t s_mapU, s_mapV;
 
-#define NSPR 32
-static struct { uint16_t tpage, clut; uint8_t u, v, w, h; uint8_t pix[24 * 24]; } s_spr[NSPR];
-static unsigned s_nSpr;
+/* the sprites read from the shadow: a pool of pixels (a quad up to 64 x 64 is kept; a bigger one up to 128 x 64 is read again
+ * each frame it is drawn, they are the pause menu's) */
+#define NSPR 128
+#define POOL 24576
+#define TMP_MAX 8192
+static struct { uint16_t tpage, clut; uint8_t u, v, w, h; uint16_t off; } s_spr[NSPR];
+static uint8_t s_pool[POOL];
+static uint8_t s_tmp[TMP_MAX];
+static unsigned s_nSpr, s_poolUsed;
 
 struct Rect { int x0, y0, x1, y1; };
-#define NRECT 48
+#define NRECT 192
 static struct Rect s_prev[NRECT], s_cur[NRECT];
 static int s_nPrev, s_nCur;
 
@@ -91,6 +97,7 @@ static void resetCaches(void)
     memset(s_pal, 0, sizeof s_pal);
     s_nPal = 0;
     s_nSpr = 0;
+    s_poolUsed = 0;
     s_mapOk = 0;
     s_valid = 0;
     palIndex(0x80007FFFu);
@@ -104,27 +111,40 @@ static void readRect(unsigned tpage, unsigned clut, int u, int v, int w, int h, 
         for (int x = 0; x < w; x++) out[y * stride + x] = (uint8_t)palIndex(ndsTexel(tpage, clut, u + x, v + y));
 }
 
+/* the pixels of a quad's texels, stride = its width */
 static const uint8_t *sprite(const struct SrHudQuad *q)
 {
-    if (q->w > 24 || q->h > 24) return 0;
+    const unsigned n = (unsigned)q->w * q->h;
+    if (!n || n > TMP_MAX) return 0;
+    if (n > 4096) { readRect(q->tpage, q->clut, q->u, q->v, q->w, q->h, s_tmp, q->w); return s_tmp; }
     for (unsigned i = 0; i < s_nSpr; i++)
         if (s_spr[i].tpage == q->tpage && s_spr[i].clut == q->clut && s_spr[i].u == q->u && s_spr[i].v == q->v &&
             s_spr[i].w == q->w && s_spr[i].h == q->h)
-            return s_spr[i].pix;
-    if (s_nSpr == NSPR) s_nSpr = 0; /* never seen to happen: five racers' dots, faces and labels */
+            return &s_pool[s_spr[i].off];
+    if (s_nSpr == NSPR || s_poolUsed + n > POOL) s_nSpr = 0, s_poolUsed = 0; /* the pictures of a whole race fit; start again */
     s_spr[s_nSpr].tpage = q->tpage, s_spr[s_nSpr].clut = q->clut, s_spr[s_nSpr].u = q->u, s_spr[s_nSpr].v = q->v;
     s_spr[s_nSpr].w = (uint8_t)q->w, s_spr[s_nSpr].h = (uint8_t)q->h;
-    readRect(q->tpage, q->clut, q->u, q->v, q->w, q->h, s_spr[s_nSpr].pix, 24);
-    return s_spr[s_nSpr++].pix;
+    s_spr[s_nSpr].off = (uint16_t)s_poolUsed;
+    readRect(q->tpage, q->clut, q->u, q->v, q->w, q->h, &s_pool[s_poolUsed], q->w);
+    s_poolUsed += n;
+    return &s_pool[s_spr[s_nSpr++].off];
 }
 
 /* the sprite at dw x dh (nearest texel), transparent where its index is 0; the rectangle it covers is noted */
 static void blit(const uint8_t *pix, int sw, int sh, int dx, int dy, int dw, int dh)
 {
+    const int same = dw == sw && dh == sh; /* the usual case: no scaling, no divisions */
     for (int y = 0; y < dh; y++) {
         const int yy = dy + y;
         if (yy < 0 || yy >= FB_H) continue;
-        const uint8_t *row = pix + (y * sh / dh) * 24;
+        const uint8_t *row = pix + (same ? y : y * sh / dh) * sw;
+        if (same) {
+            const int a = dx < 0 ? -dx : 0, b = dx + dw > FB_W ? FB_W - dx : dw;
+            uint8_t *d = &s_fb[yy * FB_W + dx];
+            for (int x = a; x < b; x++)
+                if (row[x]) d[x] = row[x];
+            continue;
+        }
         for (int x = 0; x < dw; x++) {
             const int xx = dx + x;
             const uint8_t p = row[x * sw / dw];
@@ -229,6 +249,18 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
         if (q[i].group != 3) continue;
         const uint8_t *s = sprite(&q[i]);
         if (s) blit(s, q[i].w, q[i].h, q[i].x0, q[i].y0, q[i].w, q[i].h);
+    }
+    for (int i = 0; i < n; i++) { /* the rest of the HUD (counters, ring, timer, lap, the pause menu): one PlayStation pixel
+                                   * = one DS pixel, kept against the nearest edge of the screen or centred. Whole-screen
+                                   * quads (dimming, bars) are not drawn. */
+        if (q[i].group != 0) continue;
+        const int hw = q[i].x1 - q[i].x0, hh = q[i].y1 - q[i].y0;
+        if (hw <= 0 || hh <= 0 || hw >= FB_W || hh >= FB_H) continue;
+        const uint8_t *s = sprite(&q[i]);
+        if (!s) continue;
+        const int cx = (q[i].x0 + q[i].x1) >> 1, cy = (q[i].y0 + q[i].y1) >> 1;
+        const int ax = cx < 107 ? 0 : cx > 213 ? -64 : -32, ay = cy < 80 ? 0 : cy > 160 ? -48 : -24;
+        blit(s, q[i].w, q[i].h, q[i].x0 + ax, q[i].y0 + ay, hw, hh);
     }
     if (s_palDirty) memcpy(BG_PALETTE_SUB, s_pal, sizeof s_pal), s_palDirty = 0;
     for (int i = 0; i < s_nPrev; i++) uploadRect(s_prev[i].x0, s_prev[i].y0, s_prev[i].x1, s_prev[i].y1);

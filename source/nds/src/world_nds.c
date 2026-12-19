@@ -692,7 +692,9 @@ static void drawHud(void)
     MATRIX_CONTROL = GL_MODELVIEW;
     MATRIX_IDENTITY = 0;
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
-    for (int i = 0; i < g_srHudCount; i++) {
+    /* the bottom screen draws the HUD (sub_nds.c) and its textures are not in texture memory; this path is for a bottom screen
+     * that shows the statistics, which has no HUD pages either: nothing is drawn then */
+    for (int i = 0; i < g_srHudCount && !ndsSubIsGraphics(); i++) {
         const struct SrHudQuad *o = &g_srHudQuads[i];
         if (o->x1 <= o->x0 || o->y1 <= o->y0 || o->group) continue;
         const NdsTexSlot *ts = ndsHudTex(o->tpage, o->clut);

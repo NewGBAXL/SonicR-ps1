@@ -412,19 +412,7 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
     /* the race HUD (game/hud.c): ICON00 as it is, MISC00 (already above), and the atlas page with one 16-colour CLUT a region */
     s_nhud = 0;
-    s_role = 'H';
-    makeSlot(SR_HUD_ICON00_TPAGE, SR_HUD_ICON00_CLUT, &s_hudSlot[s_nhud].s);
-    s_hudSlot[s_nhud].tpage = SR_HUD_ICON00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_ICON00_CLUT;
-    makeSlot(SR_HUD_MISC00_TPAGE, SR_HUD_MISC00_CLUT, &s_hudSlot[s_nhud].s);
-    s_hudSlot[s_nhud].tpage = SR_HUD_MISC00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_MISC00_CLUT;
-    for (unsigned r = 0; r < SR_HUD_NREGIONS && s_nhud < 80; r++) {
-        unsigned k = 0;
-        for (; k < s_nhud; k++)
-            if (s_hudSlot[k].tpage == SR_HUD_ATLAS_TPAGE && s_hudSlot[k].clut == srHudRegions[r].clut) break;
-        if (k < s_nhud) continue;
-        makeSlot(SR_HUD_ATLAS_TPAGE, srHudRegions[r].clut, &s_hudSlot[s_nhud].s);
-        s_hudSlot[s_nhud].tpage = SR_HUD_ATLAS_TPAGE, s_hudSlot[s_nhud++].clut = srHudRegions[r].clut;
-    }
+    /* the HUD's pages are not laid out: the bottom screen draws the HUD from the shadow (sub_nds.c), which frees about 96 KiB */
     s_protNow = 0;
     s_role = 'G';
     /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */
