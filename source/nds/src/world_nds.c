@@ -646,7 +646,22 @@ static void drawObjects(int32_t far)
     MATRIX_CONTROL = GL_MODELVIEW;
     MATRIX_IDENTITY = 0;
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
+    /* opaque billboards first, then the translucent ones (shadows, shield, glow) far to near: the engine sorts translucent
+     * polygons by their screen Y unless told otherwise, which layers overlapping ones wrongly; with the manual sort
+     * (glFlush at the end of the frame) they blend in submission order */
+    static uint16_t order[384];
+    int no = 0;
+    for (int i = 0; i < nb; i++)
+        if (bills[i].blend == SR_BLEND_NONE) order[no++] = (uint16_t)i;
+    const int nopaque = no;
     for (int i = 0; i < nb; i++) {
+        if (bills[i].blend == SR_BLEND_NONE) continue;
+        int k = no++; /* insertion by depth, farthest first */
+        while (k > nopaque && bills[order[k - 1]].depth < bills[i].depth) order[k] = order[k - 1], k--;
+        order[k] = (uint16_t)i;
+    }
+    for (int j = 0; j < nb; j++) {
+        const int i = order[j];
         const struct SrQuad *o = &bills[i];
         if (o->page != SR_PAGE_MISC00 && o->page != SR_PAGE_MISC01) continue;
         if (o->blend == SR_BLEND_GRAD || o->blend == SR_BLEND_GOURAUD || o->blend == SR_BLEND_LIT) continue;
@@ -654,7 +669,7 @@ static void drawObjects(int32_t far)
         if (!ts->tex) continue;
         /* half and additive blends: the DS's blending, 50 % (a polygon with alpha in 1..30 is translucent) */
         const unsigned alpha = o->blend == SR_BLEND_NONE ? 31 : o->blend == SR_BLEND_ADD ? 20 : 16;
-        GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(5 + (i & 7));
+        GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(5 + (j & 7));
         bindTex(ts);
         const uint32_t col = o->blend == SR_BLEND_HALF2X ? 0x7FFF : 0x4210; /* texel x 1 (GPU 0x80 = neutral) */
         const int z = objDepth(o->depth);
@@ -1206,7 +1221,7 @@ void ndsWorldDraw(void)
     g_ndsGx.skipped = skipped;
     g_ndsGx.skipV = skipV, g_ndsGx.skipP = skipP, g_ndsGx.skipT = skipT;
 
-    glFlush(0); /* swap at the next vertical blank */
+    glFlush(1); /* translucent polygons in submission order (GL_TRANS_MANUALSORT); swap at the next vertical blank */
 }
 
 void sr_consoleFrameReady(void)
