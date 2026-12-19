@@ -41,6 +41,9 @@ static uint16_t s_palOff[32768];         /* by CLUT word: palette byte offset / 
 
 static void frontInvalidate(int x, int y, int w, int h);
 
+struct NdsPageInfo g_ndsPageInfo[24];
+int g_ndsPageN;
+static char s_role = '?';
 unsigned g_ndsRacerRev;   /* counts uploads that touched the racers' pages or CLUTs */
 static unsigned s_racerRevDone;
 unsigned g_ndsVramRev; /* counts uploads that changed texels or CLUTs (the bottom screen re-reads its sprites when it moves) */
@@ -217,6 +220,7 @@ static int allocPage(unsigned tpage)
     if (shrink) fillPageHalf(tpage, (int)s_texTop, depth);
     else fillPage(tpage, (int)s_texTop, wide);
     s_pageOff[key] = (int32_t)s_texTop;
+    if (depth < 2 && g_ndsPageN < 24) g_ndsPageInfo[g_ndsPageN++] = (struct NdsPageInfo){s_role, depth ? 8 : 4, (uint8_t)shrink, (uint8_t)(size >> 10)};
     s_texTop += size;
     g_ndsGx.pages++;
     if (depth == 1) g_ndsGx.pg8++;
@@ -317,6 +321,7 @@ static void makeSkySlot(unsigned x0, unsigned y0, unsigned clutX, unsigned clutY
         }
     }
     out->tex = (unsigned)(s_texTop >> 3) | (4u << 20) | (4u << 23) | (7u << 26);
+    if (g_ndsPageN < 24) g_ndsPageInfo[g_ndsPageN++] = (struct NdsPageInfo){'S', 16, 1, 32};
     s_texTop += 32768;
     g_ndsGx.pages++;
 }
@@ -327,6 +332,7 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
      * CLUT (0, 510), uploaded with the shared set): made last they were the ones left without room when the course's pages
      * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
     s_protNow = 1;
+    s_role = 'R';
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     s_protNow = 0;
@@ -342,9 +348,11 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     }
     /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
     s_protNow = 1;
+    s_role = 'M';
     makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
     /* the race HUD (game/hud.c): ICON00 as it is, MISC00 (already above), and the atlas page with one 16-colour CLUT a region */
     s_nhud = 0;
+    s_role = 'H';
     makeSlot(SR_HUD_ICON00_TPAGE, SR_HUD_ICON00_CLUT, &s_hudSlot[s_nhud].s);
     s_hudSlot[s_nhud].tpage = SR_HUD_ICON00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_ICON00_CLUT;
     makeSlot(SR_HUD_MISC00_TPAGE, SR_HUD_MISC00_CLUT, &s_hudSlot[s_nhud].s);
@@ -358,6 +366,7 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
         s_hudSlot[s_nhud].tpage = SR_HUD_ATLAS_TPAGE, s_hudSlot[s_nhud++].clut = srHudRegions[r].clut;
     }
     s_protNow = 0;
+    s_role = 'G';
     /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */
     memset(s_groundTex, 0, sizeof(s_groundTex));
     memset(s_lodTex, 0, sizeof(s_lodTex));
@@ -368,13 +377,15 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
             for (unsigned i = 0; i < 120; i++) makeSlot(gt[i].tpage, gt[i].clut, &s_groundTex[i]);
         const struct SrGridLod *gl = (const struct SrGridLod *)sr_packSection(pack, SRPK_ID('G', 'L', 'O', 'D'), &gs);
         if (gl && gs >= sizeof(*gl))
-            for (unsigned k = 0; k < 16; k++) makeSlot(gl->tpage, gl->clut + k, &s_lodTex[k]);
+            { s_role = 'L'; for (unsigned k = 0; k < 16; k++) makeSlot(gl->tpage, gl->clut + k, &s_lodTex[k]); }
     }
     /* the course's own texture references last: they are the ones a full memory may leave bare (a far decoration), where
      * the ground, the HUD, the sky and the racers are what every frame needs */
+    s_role = 'T';
     for (unsigned i = 0; i < n; i++) makeSlot(tref[i].tpage, tref[i].clut, &s_slot[i]);
     /* MISC01, 4-bit at (704, 256), a 16-colour CLUT per 64 x 64 cell at (16 cell, 507): the last, the least needed */
     s_protNow = 1;
+    s_role = 'm';
     for (unsigned k = 0; k < 16; k++) makeSlot((704 / 64) | (1 << 4), (507u << 6) + k, &s_miscTex[1 + k]);
 }
 
@@ -429,6 +440,7 @@ int ndsTexBind(const uint8_t *pack)
     for (unsigned i = 0; i < 32768; i++) s_palOff[i] = 0xFFFE;
     s_texTop = s_palTop = 0;
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
+    g_ndsPageN = 0;
     layoutCourse(pack, tref, n);
     s_nslot = n;
     s_racerRevDone = g_ndsRacerRev; /* the pages above were read from the shadow as it is */

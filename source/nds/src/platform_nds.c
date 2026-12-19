@@ -122,7 +122,7 @@ void platform_frame(uint32_t frameStartMs)
         /* graphics (the minimap and the ladder) -> statistics page 1 -> 2 -> 3 -> 4 (racers) -> graphics */
         if (touch && !wasTouch) {
             if (ndsSubIsGraphics()) page = 0, ndsSubToConsole();
-            else if (page == 3) ndsSubToGraphics();
+            else if (page == 4) ndsSubToGraphics();
             else page++;
             s_frames |= 7u, s_frames++; /* redraw at once */
         }
@@ -138,8 +138,17 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
                 snprintf(l[6], 32, "skip vtx%d pol%d tex%d", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT);
+            } else if (page == 4) { /* every texture page: owner, bits, KiB, h = halved */
+                snprintf(l[0], 32, "[5/5] pages %d/512K pal %d", g_ndsGx.texKb, g_ndsGx.pals);
+                for (int r = 1; r < 7; r++) l[r][0] = 0;
+                for (int i = 0; i < g_ndsPageN; i++) {
+                    const struct NdsPageInfo *pi = &g_ndsPageInfo[i];
+                    char *ln = l[1 + i / 4];
+                    const int o = (int)strlen(ln);
+                    snprintf(ln + o, 32 - o, "%c%d:%d%s ", pi->role, pi->bits, pi->kb, pi->half ? "h" : "");
+                }
             } else if (page == 3) {
-                snprintf(l[0], 32, "[4/4] racers: chr L/n f noTex p1");
+                snprintf(l[0], 32, "[4/5] racers: chr L/n f noTex p1");
                 for (int i = 0; i < 3; i++) { /* two racers a line: character, faces, faces without texture */
                     const struct NdsRacerDbg *a = &g_ndsRacerDbg[2 * i], *b = &g_ndsRacerDbg[2 * i + 1];
                     l[1 + i][0] = 0;

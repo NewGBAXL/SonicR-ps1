@@ -62,6 +62,9 @@ extern unsigned g_ndsVramRev;                                       /* uploads t
 int ndsTexIndex(unsigned tpage, int u, int v);                      /* raw index of an 8-bit page's texel, or -1 */
 unsigned ndsClutColour(unsigned clut, int idx);                     /* a CLUT entry, 15-bit */
 uint32_t ndsTexel(unsigned tpage, unsigned clut, int u, int v);     /* bit 31 + 15-bit colour, or 0 transparent (4 / 8-bit pages) */
+struct NdsPageInfo { char role; uint8_t bits, half, kb; }; /* who owns a texture page: R racers, M objects, H HUD, G ground, L ground LOD, T the course's, m MISC01, S sky */
+extern struct NdsPageInfo g_ndsPageInfo[24];
+extern int g_ndsPageN;
 int ndsRacerDirty(void);                                            /* the race's characters were read after the bind */
 void ndsRacerRefresh(void);                                         /* copy their pages and CLUTs again (the engine must be idle) */
 int ndsTexTaken(void);                                              /* the front end laid out texture memory: a race rebinds */
