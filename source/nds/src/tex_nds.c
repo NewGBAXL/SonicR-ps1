@@ -147,6 +147,7 @@ static uint8_t s_prot[128];     /* pages that are never halved: the racers', the
 static int s_protNow;
 static int s_planning;          /* 1 while ndsTexBind only counts the pages it will need */
 static uint16_t s_planKey[96];
+static uint32_t s_planSize[96];  /* bytes a planned page takes at its trimmed size */
 static unsigned s_nplan;
 
 /* a page at half size each way: every other texel of every other row (the texture matrix halves the coordinates) */
@@ -168,6 +169,55 @@ static void fillPageHalf(unsigned tpage, int off, unsigned depth)
                 d[x] = (uint8_t)((h & 15u) | (((h >> 8) & 15u) << 4));
             }
         }
+    }
+}
+
+/* Pages are kept only as far as they have content: the DS takes any power of two from 8 to 256 on each side, and the
+ * texture is clamped (no repeat), so a face that points into the blank rest of a page still reads transparent. The
+ * coordinates do not change. sc / tc = size codes (8 << code): 5 = 256. The racers' pages stay whole: their characters
+ * arrive after the bind. */
+static uint8_t s_pageSC[128], s_pageTC[128];
+static uint8_t s_noTrim[128];
+static int s_noTrimNow;
+
+static unsigned pow2Code(unsigned n) /* smallest size code whose size holds n texels */
+{
+    unsigned c = 0;
+    while (c < 5 && (8u << c) < n) c++;
+    return c;
+}
+
+static void trimDims(unsigned tpage, unsigned depth, unsigned *sc, unsigned *tc)
+{
+    const int x0 = (int)(tpage & 15) * 64, y0 = (int)((tpage >> 4) & 1) * 256;
+    const unsigned wide = depth ? 128 : 64, per = depth ? 2 : 4; /* halfwords a row, texels a halfword */
+    int lastRow = -1, lastCol = -1;
+    for (int y = 0; y < 256; y++) {
+        int room = 0;
+        const uint16_t *s = shadowAt(x0, y0 + y, &room);
+        if (!s || room < (int)wide) continue;
+        for (int i = (int)wide - 1; i >= 0; i--)
+            if (s[i]) {
+                lastRow = y;
+                if ((i + 1) * (int)per - 1 > lastCol) lastCol = (i + 1) * (int)per - 1;
+                break;
+            }
+    }
+    *sc = pow2Code((unsigned)(lastCol + 1));
+    *tc = pow2Code((unsigned)(lastRow + 1));
+}
+
+/* a page of w x h texels (size codes), the rows copied from the shadow */
+static void fillPageTrim(unsigned tpage, int off, unsigned depth, unsigned sc, unsigned tc)
+{
+    const int x0 = (int)(tpage & 15) * 64, y0 = (int)((tpage >> 4) & 1) * 256;
+    const unsigned w = 8u << sc, h = 8u << tc, rowBytes = depth ? w : w / 2;
+    uint8_t *dst = (uint8_t *)VRAM_A + off;
+    for (unsigned y = 0; y < h; y++) {
+        int room = 0;
+        const uint16_t *s = shadowAt(x0, y0 + (int)y, &room);
+        if (s && room >= (int)(rowBytes / 2)) memcpy(dst + y * rowBytes, s, rowBytes);
+        else memset(dst + y * rowBytes, 0, rowBytes);
     }
 }
 
@@ -200,17 +250,26 @@ static int allocPage(unsigned tpage)
     unsigned key = (tpage & 31) | (depth << 5);
     if (depth > 2) return -1;
     if (s_planning && s_protNow) s_prot[key] = 1;
+    if (s_planning && s_noTrimNow) s_noTrim[key] = 1;
     if (s_pageOff[key] != -2) return s_pageOff[key];       /* -2 = not looked at yet, -3 = counted in the plan */
     unsigned wide = depth == 2 ? s_w15 : depth ? 128 : 64;  /* halfwords a row */
     unsigned size = wide * 2 * 256;
     int x0 = (int)(tpage & 15) * 64;
     if (s_planning) { /* the plan counts each page once, in the order of its importance */
-        if (depth < 2 && x0 >= SH_X0 && s_nplan < 96) s_planKey[s_nplan++] = (uint16_t)key;
+        if (depth < 2 && x0 >= SH_X0 && s_nplan < 96) {
+            unsigned sc = 5, tc = 5;
+            if (!s_noTrim[key] && !s_noTrimNow) trimDims(tpage, depth, &sc, &tc);
+            s_pageSC[key] = (uint8_t)sc, s_pageTC[key] = (uint8_t)tc;
+            s_planSize[s_nplan] = ((8u << sc) * (8u << tc)) >> (depth ? 0 : 1);
+            s_planKey[s_nplan++] = (uint16_t)key;
+        }
         s_pageOff[key] = -3;
         return -3;
     }
     const unsigned shrink = depth < 2 ? s_shrink[key] : 0;
+    const int trimmed = depth < 2 && (s_pageSC[key] != 5 || s_pageTC[key] != 5) && !shrink;
     if (shrink) size /= 4;
+    else if (trimmed) size = ((8u << s_pageSC[key]) * (8u << s_pageTC[key])) >> (depth ? 0 : 1);
     if (x0 < SH_X0 || x0 + (int)wide > 1024 || s_texTop + size > TEXTURE_BYTES) {
         s_pageOff[key] = -1;
         if (g_ndsGx.texFail < 6) g_ndsGx.failPg[g_ndsGx.texFail] = (uint16_t)key;
@@ -218,9 +277,10 @@ static int allocPage(unsigned tpage)
         return -1;
     }
     if (shrink) fillPageHalf(tpage, (int)s_texTop, depth);
+    else if (trimmed) fillPageTrim(tpage, (int)s_texTop, depth, s_pageSC[key], s_pageTC[key]);
     else fillPage(tpage, (int)s_texTop, wide);
     s_pageOff[key] = (int32_t)s_texTop;
-    if (depth < 2 && g_ndsPageN < 24) g_ndsPageInfo[g_ndsPageN++] = (struct NdsPageInfo){s_role, depth ? 8 : 4, (uint8_t)shrink, (uint8_t)(size >> 10)};
+    if (depth < 2 && g_ndsPageN < 24) g_ndsPageInfo[g_ndsPageN++] = (struct NdsPageInfo){s_role, depth ? 8 : 4, (uint8_t)(shrink ? 1 : trimmed ? 2 : 0), (uint8_t)((size + 1023) >> 10)};
     s_texTop += size;
     g_ndsGx.pages++;
     if (depth == 1) g_ndsGx.pg8++;
@@ -286,7 +346,7 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
     if (s_shrink[(tpage & 31) | (depth << 5)]) /* half size: 128 x 128 texels, coordinates through the texture matrix (texgen 1) */
         out->tex = (unsigned)(page >> 3) | (4u << 20) | (4u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29) | (s_codeHalf[(tpage & 31) | (depth << 5)] ? 0u : (1u << 30));
     else
-        out->tex = (unsigned)(page >> 3) | (5u << 20) | (5u << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29);
+        out->tex = (unsigned)(page >> 3) | ((unsigned)s_pageSC[(tpage & 31) | (depth << 5)] << 20) | ((unsigned)s_pageTC[(tpage & 31) | (depth << 5)] << 23) | ((depth ? 4u : 3u) << 26) | (keyed << 29);
     out->pal = (uint16_t)(pal >> 4);
 }
 
@@ -333,9 +393,11 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
      * filled the 512 KiB, and every racer face on them vanished (Amy, the Tails doll) */
     s_protNow = 1;
     s_role = 'R';
+    s_noTrimNow = 1;
     makeSlot((320 / 64) | (1 << 4) | (1 << 7), 509u << 6, &s_racerTex[0]);
     makeSlot((448 / 64) | (1 << 4) | (1 << 7), 510u << 6, &s_racerTex[1]);
     s_protNow = 0;
+    s_noTrimNow = 0;
     /* the sky panorama: an 8-bit page of four 256 x 64 panels, 256-colour CLUT (the sky pack's own position) */
     s_skyTex.tex = 0;
     const struct SrSkyStats *sk = sr_courseSky();
@@ -417,6 +479,10 @@ int ndsTexBind(const uint8_t *pack)
     s_nplan = 0;
     memset(s_shrink, 0, sizeof s_shrink);
     memset(s_prot, 0, sizeof s_prot);
+    memset(s_noTrim, 0, sizeof s_noTrim);
+    memset(s_pageSC, 5, sizeof s_pageSC);
+    memset(s_pageTC, 5, sizeof s_pageTC);
+    s_noTrimNow = 0;
     s_fixedBytes = 0;
     memset(s_codeHalf, 0, sizeof s_codeHalf);
     layoutCourse(pack, tref, n);
@@ -424,15 +490,15 @@ int ndsTexBind(const uint8_t *pack)
     s_planning = 0;
     {
         uint32_t total = s_fixedBytes;
-        for (unsigned i = 0; i < s_nplan; i++) total += ((s_planKey[i] >> 5) & 1 ? 65536u : 32768u) >> (s_shrink[s_planKey[i]] ? 2 : 0);
+        for (unsigned i = 0; i < s_nplan; i++) total += s_planSize[i] >> (s_shrink[s_planKey[i]] ? 2 : 0);
         g_ndsGx.needKb = (int)(total >> 10);
         g_ndsGx.shrunk = 0;
         for (int pass = 0; pass < 2 && total > TEXTURE_BYTES; pass++)
             for (int i = (int)s_nplan - 1; i >= 0 && total > TEXTURE_BYTES; i--) {
                 const unsigned key = s_planKey[i], is8 = (key >> 5) & 1;
-                if (s_shrink[key] || s_prot[key] || (pass == 0) != (is8 != 0)) continue; /* the 8-bit pages first: they give back the most */
+                if (s_shrink[key] || s_prot[key] || s_pageSC[key] != 5 || s_pageTC[key] != 5 || (pass == 0) != (is8 != 0)) continue; /* the 8-bit pages first: they give back the most */
                 s_shrink[key] = 1;
-                total -= (is8 ? 65536u : 32768u) * 3 / 4;
+                total -= s_planSize[i] * 3 / 4;
                 g_ndsGx.shrunk++;
             }
     }
@@ -525,6 +591,8 @@ static void frontReset(void)
     s_texTop = s_palTop = 0;
     s_nfs = s_nPending = 0;
     memset(s_shrink, 0, sizeof s_shrink);
+    memset(s_pageSC, 5, sizeof s_pageSC);
+    memset(s_pageTC, 5, sizeof s_pageTC);
     s_planning = 0;
     g_ndsGx.pages = g_ndsGx.pals = g_ndsGx.texFail = g_ndsGx.pg4 = g_ndsGx.pg8 = 0;
     s_owner = 2;

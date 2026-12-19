@@ -145,7 +145,7 @@ void platform_frame(uint32_t frameStartMs)
                     const struct NdsPageInfo *pi = &g_ndsPageInfo[i];
                     char *ln = l[1 + i / 4];
                     const int o = (int)strlen(ln);
-                    snprintf(ln + o, 32 - o, "%c%d:%d%s ", pi->role, pi->bits, pi->kb, pi->half ? "h" : "");
+                    snprintf(ln + o, 32 - o, "%c%d:%d%s ", pi->role, pi->bits, pi->kb, pi->half == 1 ? "h" : pi->half == 2 ? "t" : "");
                 }
             } else if (page == 3) {
                 snprintf(l[0], 32, "[4/5] racers: chr L/n f noTex p1");
