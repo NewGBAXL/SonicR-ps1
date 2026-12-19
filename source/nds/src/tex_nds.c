@@ -364,6 +364,11 @@ static void makeSlot(unsigned tpage, unsigned clut, NdsTexSlot *out)
 /* Every page is laid out at half size each way, by dropping every other texel and row, except the protected ones (the objects'
  * page: rings, flickies, effects; MISC01) and the sky (its own box-filtered page): the PlayStation's textures are more than the
  * DS's screen can show and its 512 KiB cannot hold them. make NDS_HALF_ALL=0 goes back to halving only what does not fit. */
+/* the sky: 0 = the pack's own 8-bit page (64 KiB), 1 = the half-size direct-colour page made at the bind (32 KiB) */
+#ifndef NDS_SKY_HALF
+#define NDS_SKY_HALF 0
+#endif
+
 #ifndef NDS_HALF_ALL
 #define NDS_HALF_ALL 1
 #endif
@@ -419,18 +424,39 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     const struct SrSkyStats *sk = sr_courseSky();
     g_ndsSkyShift = 0;
     if (sk && sk->valid) {
-        /* the panorama is smooth and the DS screen is smaller: half size each way, averaged in true colour (dropping texels
-         * left strips: the sky is dithered), as a 128 x 128 direct-colour page, with its own coordinates halved */
+#if NDS_SKY_HALF
+        /* the panorama half size each way, averaged in true colour (dropping texels left strips: the sky is dithered), as a
+         * 128 x 128 direct-colour page, with its own coordinates halved */
         g_ndsSkyShift = 1;
         makeSkySlot((unsigned)sk->x, (unsigned)sk->y, (unsigned)(sk->clut_x / 16) * 16, (unsigned)sk->clut_y, &s_skyTex);
+#else
+        /* the original: its 8-bit page as the pack has it (64 KiB), never halved */
+        const int keepProt = s_protNow;
+        s_protNow = 1;
+        s_role = 'S';
+        makeSlot((unsigned)((sk->x / 64) | ((sk->y / 256) << 4) | (1 << 7)), (unsigned)((sk->clut_x / 16) | (sk->clut_y << 6)), &s_skyTex);
+        s_protNow = keepProt;
+#endif
     }
     /* the objects' shared page MISC00 (render/objects.cpp: 8-bit at (576, 256), CLUT (0, 508)): rings, shadows, effects */
     s_protNow = 1;
     s_role = 'M';
     makeSlot((576 / 64) | (1 << 4) | (1 << 7), 508u << 6, &s_miscTex[0]);
-    /* the race HUD (game/hud.c): ICON00 as it is, MISC00 (already above), and the atlas page with one 16-colour CLUT a region */
+    /* the race HUD (game/hud.c): ICON00 as it is, MISC00 (already above), and the atlas page with one 16-colour CLUT a region; never halved */
     s_nhud = 0;
-    /* the HUD's pages are not laid out: the bottom screen draws the HUD from the shadow (sub_nds.c), which frees about 96 KiB */
+    s_role = 'H';
+    makeSlot(SR_HUD_ICON00_TPAGE, SR_HUD_ICON00_CLUT, &s_hudSlot[s_nhud].s);
+    s_hudSlot[s_nhud].tpage = SR_HUD_ICON00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_ICON00_CLUT;
+    makeSlot(SR_HUD_MISC00_TPAGE, SR_HUD_MISC00_CLUT, &s_hudSlot[s_nhud].s);
+    s_hudSlot[s_nhud].tpage = SR_HUD_MISC00_TPAGE, s_hudSlot[s_nhud++].clut = SR_HUD_MISC00_CLUT;
+    for (unsigned r = 0; r < SR_HUD_NREGIONS && s_nhud < 80; r++) {
+        unsigned k = 0;
+        for (; k < s_nhud; k++)
+            if (s_hudSlot[k].tpage == SR_HUD_ATLAS_TPAGE && s_hudSlot[k].clut == srHudRegions[r].clut) break;
+        if (k < s_nhud) continue;
+        makeSlot(SR_HUD_ATLAS_TPAGE, srHudRegions[r].clut, &s_hudSlot[s_nhud].s);
+        s_hudSlot[s_nhud].tpage = SR_HUD_ATLAS_TPAGE, s_hudSlot[s_nhud++].clut = srHudRegions[r].clut;
+    }
     s_protNow = 0;
     s_role = 'G';
     /* the ground grid's tiles (GTRF) and its far-block LOD page (GLOD, cell k = CLUT + k) */

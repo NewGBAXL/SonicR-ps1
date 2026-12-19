@@ -43,7 +43,7 @@ NdsGxStats g_ndsGx;
 static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex room, polygon room, no texture (statistics page 1) */
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
-#define GROUND_FAR_PCT 60    /* the flat ground's draw distance, % of the PC's */
+#define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
 #define FAR_PERCENT   30     /* the draw distance of everything: 30 % of the PC's (user, 2026-12-18: 40 % was tried, back to 30 for stability; plan D18 had 60 %) */
 #define NEAR_PLANE    32
 /* View space is world units / VIEW_DIV: the geometry engine clips with fixed-point products that overflow when the clip
@@ -702,7 +702,7 @@ static void drawHud(void)
     s_lastTex = s_lastPal = 0xFFFFFFFFu;
     /* the bottom screen draws the HUD (sub_nds.c) and its textures are not in texture memory; this path is for a bottom screen
      * that shows the statistics, which has no HUD pages either: nothing is drawn then */
-    for (int i = 0; i < g_srHudCount && !ndsSubIsGraphics(); i++) {
+    for (int i = 0; i < g_srHudCount; i++) {
         const struct SrHudQuad *o = &g_srHudQuads[i];
         if (o->x1 <= o->x0 || o->y1 <= o->y0 || o->group) continue;
         const NdsTexSlot *ts = ndsHudTex(o->tpage, o->clut);

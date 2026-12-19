@@ -250,6 +250,7 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
         const uint8_t *s = sprite(&q[i]);
         if (s) blit(s, q[i].w, q[i].h, q[i].x0, q[i].y0, q[i].w, q[i].h);
     }
+#ifdef NDS_HUD_BELOW /* the rest of the HUD on this screen instead of the top one (the top screen then lays out no HUD pages) */
     for (int i = 0; i < n; i++) { /* the rest of the HUD (counters, ring, timer, lap, the pause menu): one PlayStation pixel
                                    * = one DS pixel, kept against the nearest edge of the screen or centred. Whole-screen
                                    * quads (dimming, bars) are not drawn. */
@@ -262,6 +263,7 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
         const int ax = cx < 107 ? 0 : cx > 213 ? -64 : -32, ay = cy < 80 ? 0 : cy > 160 ? -48 : -24;
         blit(s, q[i].w, q[i].h, q[i].x0 + ax, q[i].y0 + ay, hw, hh);
     }
+#endif
     if (s_palDirty) memcpy(BG_PALETTE_SUB, s_pal, sizeof s_pal), s_palDirty = 0;
     for (int i = 0; i < s_nPrev; i++) uploadRect(s_prev[i].x0, s_prev[i].y0, s_prev[i].x1, s_prev[i].y1);
     for (int i = 0; i < s_nCur; i++) uploadRect(s_cur[i].x0, s_cur[i].y0, s_cur[i].x1, s_cur[i].y1);
