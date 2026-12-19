@@ -147,7 +147,7 @@ void platform_frame(uint32_t frameStartMs)
                     if (a->chr) o = snprintf(l[1 + i], 32, "c%d f%d nt%d p1 %d", a->chr - 1, a->faces, a->noTex, a->page1);
                     if (b->chr && o < 20) snprintf(l[1 + i] + o, 32 - o, " c%d f%d nt%d", b->chr - 1, b->faces, b->noTex);
                 }
-                snprintf(l[4], 32, "pages 4bit %d 8bit %d pal %d", g_ndsGx.pg4, g_ndsGx.pg8, g_ndsGx.pals);
+                snprintf(l[4], 32, "pg 4b%d 8b%d need%dK half%d", g_ndsGx.pg4, g_ndsGx.pg8, g_ndsGx.needKb, g_ndsGx.shrunk);
                 l[5][0] = 0;
                 for (int i = 0; i < g_ndsGx.texFail && i < 6; i++) { /* the pages left out: slot column : row : depth */
                     const unsigned k = g_ndsGx.failPg[i];
