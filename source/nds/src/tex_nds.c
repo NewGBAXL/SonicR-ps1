@@ -481,8 +481,10 @@ static void layoutCourse(const uint8_t *pack, const struct SrTexRef *tref, unsig
     for (unsigned k = 0; k < 16; k++) makeSlot((704 / 64) | (1 << 4), (507u << 6) + k, &s_miscTex[1 + k]);
 }
 
+unsigned g_ndsBindGen; /* counts layouts of texture memory: baked display lists name its slots (world_nds.c) */
 int ndsTexBind(const uint8_t *pack)
 {
+    g_ndsBindGen++;
     uint32_t size = 0;
     const struct SrCourseInfo *info = (const struct SrCourseInfo *)sr_packSection(pack, SRPK_ID('I', 'N', 'F', 'O'), &size);
     const struct SrTexRef *tref = (const struct SrTexRef *)sr_packSection(pack, SRPK_ID('T', 'R', 'E', 'F'), &size);

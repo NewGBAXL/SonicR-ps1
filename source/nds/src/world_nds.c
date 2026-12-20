@@ -33,6 +33,8 @@
 #include "game/hud.h"
 #include "game/sr_console.h"
 #include "sonicr_globals.h"
+#include <stdlib.h>
+#include "dlist_nds.h"
 
 extern int g_camIntX, g_camIntY, g_camIntZ;
 extern int g_viewMtx[16];
@@ -46,7 +48,7 @@ struct NdsRacerDbg g_ndsRacerDbg[5];
 #define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
 #define FAR_PERCENT   35     /* the draw distance of the track and the scenery: 35 % of the PC's (user, 2026-12-19; 30 % before, 50 % tried the same day, 40 % was tried on 12-18 and went back for stability: watch the polygon / vertex counters) */
 #define OBJ_FAR_PCT   30     /* the rings, the items and the other billboards keep their old reach: 30 % of the PC's */
-#define LOD_ABS_PCT   12     /* the ground's LOD page starts at 12 % of the PC's distance (6 % was too near the player: user, 2026-12-19) */
+#define LOD_ABS_PCT   18     /* the ground's LOD page starts at 18 % of the PC's distance (6 % and then 12 % were too near the player: user, 2026-12-19) */
 #define HUD_DX        16     /* the 1:1 HUD is moved half a DS pixel right and down (GX clip units: 32 a pixel across, 42.7 down) */
 #define HUD_DY        21
 #define NEAR_PLANE    32
@@ -328,6 +330,108 @@ static inline uint32_t gxLight(uint32_t c, unsigned inv)
     return r | (g << 5) | (b << 10);
 }
 
+/* what a baked list names: texture slots (laid out by ndsTexBind) and, for the racers, the models read at the last load */
+static inline uint32_t dlKey(void) { return g_ndsBindGen * 65599u + g_ndsRacerRev; }
+
+#ifndef NDS_NO_DLIST
+/* One limb of a racer's model baked once: its quads, then its triangles, each face's texture / palette commands, texture
+ * coordinates and vertices; the colour is the model's average light (the per-vertex lighting of the PlayStation's tables
+ * is simplified to one flat colour a model, user 2026-12-19). The limb's matrix is still loaded by hand each frame. */
+struct LimbList {
+    uint32_t key;
+    uint32_t *w;          /* [0] = word count; NULL: not baked */
+    uint16_t nverts, nfaces, noTex, page1;
+    uint32_t lastTex, lastPal;
+    uint8_t failed;       /* too big for the buffer: drawn by hand */
+};
+struct ModelLists {
+    const void *m, *verts, *faces;
+    uint32_t colour;      /* the model's average light as a GX colour */
+    struct LimbList limb[SR_RACER_LIMBS];
+};
+#define N_ML (SR_RACER_MODELS + 4)
+static struct ModelLists s_ml[N_ML];
+#define RL_TMP_WORDS 12288
+static uint32_t s_rlTmp[RL_TMP_WORDS + 1];
+
+static struct ModelLists *modelLists(const struct SrRacerModel *m)
+{
+    static unsigned next;
+    for (unsigned i = 0; i < N_ML; i++)
+        if (s_ml[i].m == m && s_ml[i].verts == m->verts && s_ml[i].faces == m->faces) return &s_ml[i];
+    struct ModelLists *e = &s_ml[next];
+    next = (next + 1) % N_ML;
+    for (unsigned l = 0; l < SR_RACER_LIMBS; l++) free(e->limb[l].w);
+    memset(e, 0, sizeof *e);
+    e->m = m, e->verts = m->verts, e->faces = m->faces;
+    uint32_t sr = 0, sg = 0, sb = 0;
+    const unsigned n = 32u * m->info->nverts;
+    for (unsigned i = 0; i < n; i++) {
+        const unsigned c = m->light[i];
+        sr += c & 31, sg += (c >> 5) & 31, sb += (c >> 10) & 31;
+    }
+    if (!n) sr = sg = sb = 16, e->colour = 0;
+    else {
+        const unsigned lmx = ((31u << 16) + lightMax(m) - 1) / lightMax(m);
+        e->colour = gxLight(((sr / n) & 31) | (((sg / n) & 31) << 5) | (((sb / n) & 31) << 10), lmx);
+    }
+    return e;
+}
+
+static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists *ml)
+{
+    struct LimbList *ll = &ml->limb[l];
+    free(ll->w);
+    ll->w = 0, ll->failed = 0, ll->nverts = ll->nfaces = ll->noTex = ll->page1 = 0, ll->lastTex = ll->lastPal = 0xFFFFFFFFu;
+    ll->key = dlKey();
+    const struct SrCharLimb *L = &m->limbs[l];
+    DlBuild b;
+    dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
+    uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
+    for (int quad = 0; quad < 2; quad++) {
+        int open = 0;
+        const struct SrCharFace *f = &m->faces[L->ffirst];
+        for (unsigned k = 0; k < L->fcount; k++, f++) {
+            if (((f->flags & 1) != 0) != (quad != 0)) continue;
+            const NdsTexSlot *ts = ndsRacerTex(f->page);
+            if (!ts->tex) { ll->noTex++; continue; }
+            if (!open) dlCmd(&b, DL_OP_BEGIN, 1, quad ? 1 : 0, 0), open = 1;
+            if (ts->tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, TEXWORD(ts->tex), 0), lt = ts->tex;
+            if (ts->pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, ts->pal, 0), lp = ts->pal;
+            const int sh = (int)UVSH(ts->tex);
+            int umn = f->u0, umx = f->u0, tmn = f->t0, tmx = f->t0;
+            const int nv = quad ? 4 : 3;
+            const uint8_t fu[4] = {f->u0, f->u1, f->u2, f->u3}, ft[4] = {f->t0, f->t1, f->t2, f->t3};
+            const uint16_t vi[4] = {f->v0, f->v1, f->v2, f->v3};
+            for (int i = 1; i < nv; i++) {
+                if (fu[i] < umn) umn = fu[i];
+                if (fu[i] > umx) umx = fu[i];
+                if (ft[i] < tmn) tmn = ft[i];
+                if (ft[i] > tmx) tmx = ft[i];
+            }
+            for (int i = 0; i < nv; i++) {
+                const struct SrCharVertex *v = &m->verts[vi[i]];
+                dlVertex(&b, ml->colour, uvAxis(fu[i], umn, umx) >> sh, uvAxis(ft[i], tmn, tmx) >> sh,
+                         ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x, (uint16_t)v->z);
+            }
+            ll->nverts += (uint16_t)nv, ll->nfaces++;
+            if (f->page & 1) ll->page1++;
+        }
+        if (open) dlCmd(&b, DL_OP_END, 0, 0, 0);
+    }
+    dlGroup(&b);
+    ll->lastTex = lt, ll->lastPal = lp;
+    if (b.over) { ll->failed = 1; return; }
+    if (!ll->nfaces) return; /* nothing to draw: w stays NULL, not failed */
+    uint32_t *w = (uint32_t *)malloc((b.n + 1) * 4);
+    if (!w) { ll->failed = 1; return; }
+    w[0] = b.n;
+    memcpy(w + 1, s_rlTmp + 1, b.n * 4);
+    DC_FlushRange(w, (b.n + 1) * 4);
+    ll->w = w;
+}
+#endif
+
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
 static void drawRacers(int32_t far, int *verts)
 {
@@ -349,6 +453,24 @@ static void drawRacers(int32_t far, int *verts)
             if ((rd->lodCut && L->fcount < rd->lodCut) || !L->vcount) { dbg->limbsSkipped++; continue; }
             dbg->limbsDrawn++;
             loadLimb(&rd->limb[l]);
+#ifndef NDS_NO_DLIST
+            {   /* the baked list of this limb (flat colour); baked again when the textures were laid out again or the model changed */
+                struct ModelLists *ml = modelLists(m);
+                struct LimbList *ll = &ml->limb[l];
+                if (l < SR_RACER_LIMBS && ll->key != dlKey()) bakeLimb(m, l, ml);
+                if (l < SR_RACER_LIMBS && !ll->failed) {
+                    if (!ll->w) continue; /* no face of this limb has a texture */
+                    if (*verts + ll->nverts > VERTEX_BUDGET) continue;
+                    glCallList(ll->w);
+                    *verts += ll->nverts, faces += ll->nfaces;
+                    dbg->faces += ll->nfaces, dbg->noTex += ll->noTex, dbg->page1 += ll->page1;
+                    lastTex = ll->lastTex != 0xFFFFFFFFu ? ll->lastTex : lastTex;
+                    lastPal = ll->lastPal != 0xFFFFFFFFu ? ll->lastPal : lastPal;
+                    if (ll->lastTex != 0xFFFFFFFFu) s_uvSh = UVSH(ll->lastTex);
+                    continue;
+                }
+            }
+#endif
             for (int quad = 0; quad < 2; quad++) {
                 GFX_BEGIN = quad ? 1 : 0; /* quads, then triangles */
                 const struct SrCharFace *f = &m->faces[L->ffirst];
@@ -543,6 +665,63 @@ static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
     GFX_VERTEX16 = (uint16_t)z;
 }
 
+#ifndef NDS_NO_DLIST
+/* A ground block's full tiles baked (fog off only: the colours are then the grid's one colour): texture / palette commands
+ * where the texture changes, then four colour / texture coordinate / vertex triples a tile; 128 blocks cached, direct mapped;
+ * baked again when the textures were laid out again. */
+#define DL_SLOTS 128
+#define DL_WORDS 480 /* a block of sixteen different tiles takes about 400 */
+struct GroundList {
+    uint16_t id;
+    uint32_t key;
+    uint16_t nverts, nfaces;
+    uint32_t lastTex, lastPal;
+    uint32_t words;           /* 0 = nothing to draw */
+    uint32_t *w;              /* [0] = the count the DMA wants; NULL until the first bake */
+};
+static struct GroundList s_gl[DL_SLOTS];
+
+static void bakeGround(struct GroundList *gl, unsigned id, const struct SrGridInfo *g, const NdsTexSlot *gslot, uint32_t colour)
+{
+    if (!gl->w) gl->w = (uint32_t *)malloc((DL_WORDS + 1) * 4);
+    gl->id = (uint16_t)id, gl->key = dlKey(), gl->words = 0, gl->nverts = gl->nfaces = 0;
+    if (!gl->w) { gl->key = 0; return; } /* no memory: the direct path below */
+    const int br = (int)(id >> 5), bc = (int)(id & 31);
+    const int32_t x0 = g->x0 + bc * 4 * g->sx, z0 = g->z0 + br * 4 * g->sz;
+    DlBuild b;
+    dlInit(&b, gl->w + 1, DL_WORDS);
+    uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
+    unsigned nq = 0;
+    int sh = 0;
+    const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
+    dlCmd(&b, DL_OP_BEGIN, 1, 1, 0);
+    for (int j = 0; j < 4; j++, tm += 256)
+        for (int i = 0; i < 4; i++) {
+            const unsigned tile = tm[i];
+            if (tile >= 120 || !s_gvis[tile] || !gslot[tile].tex) continue;
+            const int ax = (int16_t)((x0 + i * g->sx) >> 4), bx = (int16_t)((x0 + (i + 1) * g->sx) >> 4);
+            const int az = (int16_t)((z0 + j * g->sz) >> 4), bz = (int16_t)((z0 + (j + 1) * g->sz) >> 4);
+            if (gslot[tile].tex != lt) dlCmd(&b, DL_OP_TEXFMT, 1, TEXWORD(gslot[tile].tex), 0), lt = gslot[tile].tex, sh = (int)UVSH(lt);
+            if (gslot[tile].pal != lp) dlCmd(&b, DL_OP_PALFMT, 1, gslot[tile].pal, 0), lp = gslot[tile].pal;
+            int u[4], w[4];
+            texCorners(&s_gtrf[tile], 4, u, w);
+            dlVertex(&b, colour, u[0] >> sh, w[0] >> sh, (uint16_t)ax, (uint16_t)az); /* y = 0 in the high half */
+            dlVertex(&b, colour, u[1] >> sh, w[1] >> sh, (uint16_t)bx, (uint16_t)az);
+            dlVertex(&b, colour, u[2] >> sh, w[2] >> sh, (uint16_t)bx, (uint16_t)bz);
+            dlVertex(&b, colour, u[3] >> sh, w[3] >> sh, (uint16_t)ax, (uint16_t)bz);
+            nq++;
+        }
+    dlCmd(&b, DL_OP_END, 0, 0, 0);
+    dlGroup(&b);
+    gl->nverts = (uint16_t)(nq * 4), gl->nfaces = (uint16_t)nq;
+    gl->lastTex = lt, gl->lastPal = lp;
+    if (b.over) { gl->key = 0; return; } /* did not fit: drawn by hand */
+    gl->words = nq ? b.n : 0;
+    gl->w[0] = b.n;
+    if (gl->words) DC_FlushRange(gl->w, (b.n + 1) * 4);
+}
+#endif
+
 static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, int32_t far, int *verts, int *faces)
 {
     if (!s_grid) return;
@@ -628,6 +807,23 @@ static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, i
                 }
             }
             if (*verts + 16 * 4 > VERTEX_BUDGET) continue;
+#ifndef NDS_NO_DLIST
+            if (!fogOn) {
+                struct GroundList *gl = &s_gl[((br & 7) << 4) | (bc & 15)];
+                if (gl->key != dlKey() || gl->id != id) bakeGround(gl, id, g, gslot, colour);
+                if (gl->key == dlKey() && gl->id == id) {
+                    if (gl->words) {
+                        glCallList(gl->w);
+                        GFX_BEGIN = 1; /* the list ended its own run; the blocks drawn by hand go on in this one */
+                        *verts += gl->nverts;
+                        *faces += gl->nfaces;
+                        if (gl->lastTex != 0xFFFFFFFFu) s_lastTex = gl->lastTex, s_uvSh = UVSH(gl->lastTex);
+                        if (gl->lastPal != 0xFFFFFFFFu) s_lastPal = gl->lastPal;
+                    }
+                    continue;
+                }
+            }
+#endif
             const uint8_t *tm = s_tmap + (br * 4) * 256 + bc * 4;
             for (int j = 0; j < 4; j++, tm += 256)
                 for (int i = 0; i < 4; i++) {

@@ -88,6 +88,8 @@ void glClearPolyID(uint8_t id);
 void glClearDepth(int d);
 void glViewport(uint8_t x1, uint8_t y1, uint8_t x2, uint8_t y2);
 void glFlush(uint32_t mode);
+void glCallList(const uint32_t *list);
+void DC_FlushRange(const void *p, uint32_t n);
 typedef struct { int dummy; } PrintConsole;
 enum { BgType_Text4bpp = 0 };
 enum { BgSize_T_256x256 = 0 };
