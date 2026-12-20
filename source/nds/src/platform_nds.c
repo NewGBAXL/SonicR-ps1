@@ -32,6 +32,8 @@
 #include "sonicr_types.h"
 #include <dirent.h>
 extern int g_ndsCull; /* world_nds.c */
+extern int g_ndsFarPct;
+extern int g_ndsMapDbg[8]; /* sub_nds.c */
 extern unsigned g_ndsShare;
 #include "sonicr_globals.h"
 #include "nds_gx.h"
@@ -185,7 +187,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "normal%d position%d loop%d", TENTHS_P(w[18]), TENTHS_P(w[19]), TENTHS_P(w[20]));
                 snprintf(l[4], 32, "trkobj%d obj+rings%d", TENTHS_P(w[6]), TENTHS_P(w[10]));
                 snprintf(l[5], 32, "music%d mix%d stk%d", TENTHS_P(g_ndsMusicWorst), TENTHS_P(g_ndsMixWorst), (int)sr_ndsStackLeft());
-                snprintf(l[6], 32, "w-d %d f%u", (shownWork * 10) - TENTHS_P(g_ndsGx.prof[7]), s_frames);
+                snprintf(l[6], 32, "map q%d g1 %d %dx%d lit%d rd%d ok%d", g_ndsMapDbg[0], g_ndsMapDbg[1], g_ndsMapDbg[2] >> 8, g_ndsMapDbg[2] & 255, g_ndsMapDbg[3], g_ndsMapDbg[4], g_ndsMapDbg[5]);
                 for (int i = 1; i < 21; i++) s_logicWorst[i] = 0;
                 g_ndsMusicWorst = 0, g_ndsMixWorst = 0;
             }
@@ -276,6 +278,11 @@ static unsigned short pad_bits(void)
         const int y = (k & KEY_L) && (k & KEY_R) && (k & KEY_Y);
         if (y && !wasY) g_ndsCull = (g_ndsCull + 1) % 3;
         wasY = y;
+        static int wasU, wasD; /* L + R + Up / Down: the track and scenery distance +5 / -5 % of the PC's */
+        const int u = (k & KEY_L) && (k & KEY_R) && (k & KEY_UP), d = (k & KEY_L) && (k & KEY_R) && (k & KEY_DOWN);
+        if (u && !wasU && g_ndsFarPct < 100) g_ndsFarPct += 5;
+        if (d && !wasD && g_ndsFarPct > 15) g_ndsFarPct -= 5;
+        wasU = u, wasD = d;
     }
     unsigned short b = 0;
     if (k & KEY_LEFT)   b |= PAD_LEFT;

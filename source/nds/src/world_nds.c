@@ -338,16 +338,18 @@ static inline uint32_t gxLight(uint32_t c, unsigned inv)
 static inline uint32_t dlKey(void) { return g_ndsBindGen * 65599u + g_ndsRacerRev; }
 
 #ifndef NDS_NO_DLIST
-/* One limb of a racer's model baked once: its quads, then its triangles, each face's texture / palette commands, texture
- * coordinates and vertices, without colours: the limb's colour is the average of this frame's per-vertex light over its
- * vertices (the PlayStation's tables simplified to one colour a limb a frame, user 2026-12-20: one colour a model had
- * left the racers without shading) and is set by the CPU before the call, with the limb's matrix. */
+/* One limb of a racer's model baked once: its quads, then its triangles, each face's texture / palette commands, colours,
+ * texture coordinates and vertices. The per-vertex light of the game's table row is written into the list's colour words
+ * each frame (one load, three multiplies and a store a vertex, no divide; the list is then sent by DMA): the geometry is
+ * baked, the shading is the PlayStation's own (user 2026-12-20: a flat colour a model / a limb left the racers without
+ * shadows on their bodies). The limb's matrix is loaded by hand each frame. */
 struct LimbList {
     uint32_t key;
     uint32_t *w;          /* [0] = word count; NULL: not baked */
     uint16_t nverts, nfaces, noTex, page1;
     uint32_t lastTex, lastPal;
-    uint32_t recip;       /* 65536 / the limb's vertex count: the average light without a divide each frame */
+    uint16_t ncol;        /* vertices in the list: the colour words that each frame rewrites */
+    uint16_t *cpos;       /* [ncol] word of each colour parameter in the list (after the count word), [ncol..2 ncol) the model vertex whose light it takes */
     uint8_t failed;       /* too big for the buffer: drawn by hand */
 };
 struct ModelLists {
@@ -358,6 +360,8 @@ struct ModelLists {
 static struct ModelLists s_ml[N_ML];
 #define RL_TMP_WORDS 12288
 static uint32_t s_rlTmp[RL_TMP_WORDS + 1];
+#define RL_TMP_VERTS 3072
+static uint16_t s_rlVsrc[RL_TMP_VERTS], s_rlCpos[RL_TMP_VERTS];
 
 static struct ModelLists *modelLists(const struct SrRacerModel *m)
 {
@@ -375,11 +379,12 @@ static struct ModelLists *modelLists(const struct SrRacerModel *m)
 static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists *ml)
 {
     struct LimbList *ll = &ml->limb[l];
-    free(ll->w);
+    free(ll->w), free(ll->cpos);
+    ll->cpos = 0, ll->ncol = 0;
     ll->w = 0, ll->failed = 0, ll->nverts = ll->nfaces = ll->noTex = ll->page1 = 0, ll->lastTex = ll->lastPal = 0xFFFFFFFFu;
     ll->key = dlKey();
     const struct SrCharLimb *L = &m->limbs[l];
-    ll->recip = L->vcount ? 65536u / L->vcount : 0;
+    unsigned nsrc = 0;
     DlBuild b;
     dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
     uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
@@ -406,8 +411,10 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
             }
             for (int i = 0; i < nv; i++) {
                 const struct SrCharVertex *v = &m->verts[vi[i]];
-                dlVertexNC(&b, uvAxis(fu[i], umn, umx) >> sh, uvAxis(ft[i], tmn, tmx) >> sh,
+                dlVertex(&b, 0x7FFF, uvAxis(fu[i], umn, umx) >> sh, uvAxis(ft[i], tmn, tmx) >> sh,
                          ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x, (uint16_t)v->z);
+                if (nsrc < RL_TMP_VERTS) s_rlVsrc[nsrc] = vi[i];
+                nsrc++;
             }
             ll->nverts += (uint16_t)nv, ll->nfaces++;
             if (f->page & 1) ll->page1++;
@@ -418,8 +425,25 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
     ll->lastTex = lt, ll->lastPal = lp;
     if (b.over) { ll->failed = 1; return; }
     if (!ll->nfaces) return; /* nothing to draw: w stays NULL, not failed */
+    if (nsrc > RL_TMP_VERTS) { ll->failed = 1; return; }
+    {   /* where each colour parameter sits: walk the packed commands (parameters: colour, texture coordinate, format, palette, begin 1; vertex 2; end 0) */
+        unsigned i = 0, k = 0;
+        while (i < b.n && k <= nsrc) {
+            const uint32_t g = s_rlTmp[1 + i++];
+            for (unsigned c = 0; c < 4; c++) {
+                const unsigned op = (g >> (8 * c)) & 0xFF;
+                if (!op) continue;
+                if (op == DL_OP_COLOR && k < nsrc) s_rlCpos[k++] = (uint16_t)i;
+                i += op == DL_OP_END ? 0 : op == DL_OP_VTX16 ? 2 : 1;
+            }
+        }
+        if (k != nsrc) { ll->failed = 1; return; }
+    }
     uint32_t *w = (uint32_t *)malloc((b.n + 1) * 4);
-    if (!w) { ll->failed = 1; return; }
+    uint16_t *cp = (uint16_t *)malloc(nsrc * 4);
+    if (!w || !cp) { free(w), free(cp), ll->failed = 1; return; }
+    memcpy(cp, s_rlCpos, nsrc * 2), memcpy(cp + nsrc, s_rlVsrc, nsrc * 2);
+    ll->ncol = (uint16_t)nsrc, ll->cpos = cp;
     w[0] = b.n;
     memcpy(w + 1, s_rlTmp + 1, b.n * 4);
     DC_FlushRange(w, (b.n + 1) * 4);
@@ -456,15 +480,11 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
                 if (l < SR_RACER_LIMBS && !ll->failed) {
                     if (!ll->w) continue; /* no face of this limb has a texture */
                     if (*verts + ll->nverts > VERTEX_BUDGET) continue;
-                    {   /* this frame's light of the limb: the mean of its vertices' 15-bit colours */
-                        uint32_t sr = 0, sg = 0, sb = 0;
-                        const uint16_t *lt = rd->light + L->vfirst;
-                        for (unsigned i = 0; i < L->vcount; i++) {
-                            const uint32_t c = lt[i];
-                            sr += c & 31, sg += (c >> 5) & 31, sb += (c >> 10) & 31;
-                        }
-                        const uint32_t rcp = ll->recip;
-                        GFX_COLOR = gxLight((((sr * rcp) >> 16) & 31) | ((((sg * rcp) >> 16) & 31) << 5) | ((((sb * rcp) >> 16) & 31) << 10), lmx);
+                    {   /* this frame's per-vertex light into the list's colour words */
+                        uint32_t *w = ll->w + 1;
+                        const uint16_t *cp = ll->cpos, *vs = ll->cpos + ll->ncol;
+                        const uint16_t *lt = rd->light;
+                        for (unsigned i = 0; i < ll->ncol; i++) w[cp[i]] = gxLight(lt[vs[i]], lmx);
                     }
                     glCallList(ll->w);
                     *verts += ll->nverts, faces += ll->nfaces;
@@ -621,6 +641,7 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
  * second triangle may still face the eye). Those draw both sides here, every other face goes out with the geometry
  * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
  * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
+int g_ndsFarPct = FAR_PERCENT; /* runtime: L + R + Up / Down move it by 5 (platform_nds.c), 15 .. 100 */
 int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
 static uint32_t s_curFmt; /* the polygon format last written for the track / decorations (alpha, cull, id) */
 static int s_trackAlpha = 31; /* Radiant Emerald's track is a little translucent (user, 2026-12-20: about 20 %); everything else opaque */
@@ -680,7 +701,7 @@ static uint8_t s_drawnPrev[KEEP_IDX], s_drawnNow[KEEP_IDX], s_stepPrev[KEEP_IDX]
 
 /* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
 
-#define LOD_PCT (LOD_ABS_PCT * 100 / FAR_PERCENT) /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
+#define LOD_PCT (LOD_ABS_PCT * 100 / g_ndsFarPct) /* ground blocks wholly past this share of the far distance come from the LOD page (D63) */
 
 static inline void gxGround(int x, int z, uint32_t colour, int u, int v)
 {
@@ -753,7 +774,7 @@ NDS_ITCM static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int3
     const struct SrGridInfo *g = s_grid;
     const int32_t asx = g->sx < 0 ? -g->sx : g->sx, asz = g->sz < 0 ? -g->sz : g->sz;
     const int32_t radius = ((asx + asz) * 4 * 3 / 4) >> 4; /* > half the diagonal of 4 x 4 tiles */
-    const int32_t farG = far * GROUND_FAR_PCT / FAR_PERCENT; /* the flat ground sees further (user, 2026-12-19: 60 %): a few quads, far blocks are one each */
+    const int32_t farG = far * GROUND_FAR_PCT / g_ndsFarPct; /* the flat ground sees further (user, 2026-12-19: 60 %): a few quads, far blocks are one each */
     const int32_t span = farG + radius;
     const uint32_t colour = gxColour(g->rgb & 0x7FFF);
     int32_t c0 = (int32_t)(((int64_t)(cx - (g->sx > 0 ? span : -span)) * 16 - g->x0) / ((int64_t)g->sx * 4)) - 1;
@@ -933,7 +954,11 @@ NDS_ITCM static void drawObjects(int32_t far)
         if (!ts->tex) continue;
         /* half and additive blends: the DS's blending, 50 % (a polygon with alpha in 1..30 is translucent) */
         const unsigned alpha = o->blend == SR_BLEND_NONE ? 31 : o->blend == SR_BLEND_ADD ? 20 : 16;
-        GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(16 + (j & 7)); /* own IDs: a translucent polygon does not blend over pixels of its own ID */
+        /* The ground discs (the racers', the footprints', the pickups' shadows: MISC00 cells (0..31, 48..79) and Amy's / Egg Robo's (224, 176)) take
+         * the racers' polygon ID: a translucent polygon does not blend over pixels of its own ID, so a disc can no longer be drawn over
+         * the racer it lies under (the depth of a flat quad could not tell, user 2026-12-20). The others have IDs of their own. */
+        const int disc = o->blend == SR_BLEND_HALF && o->page == SR_PAGE_MISC00 && ((o->u0 < 32 && o->v0 >= 48 && o->v0 < 80) || (o->u0 >= 224 && o->v0 >= 176));
+        GFX_POLY_FORMAT = POLY_ALPHA(alpha) | POLY_CULL_NONE | POLY_ID(disc ? 6 : 16 + (j & 7));
         bindTex(ts);
         const uint32_t col = o->blend == SR_BLEND_HALF2X ? 0x7FFF : 0x4210; /* texel x 1 (GPU 0x80 = neutral) */
         const int z = objDepth(o->depth);
@@ -1286,9 +1311,9 @@ void ndsWorldDraw(void)
             if (nelV < 0) nelV = 0;
             int p = (int)(((int64_t)(g_ndsGx.polyRam - nelP) * 256) / s_lastElF);
             int v = (int)(((int64_t)(g_ndsGx.vtxRam - nelV) * 256) / s_lastElV);
-            if (p < 64) p = 64;
+            if (p < 16) p = 16;
             if (p > 256) p = 256;
-            if (v < 64) v = 64;
+            if (v < 16) v = 16;
             if (v > 256) v = 256;
             s_shareP = (s_shareP * 3 + (unsigned)p) / 4, s_shareV = (s_shareV * 3 + (unsigned)v) / 4;
         } else s_shareP = s_shareV = 256;
@@ -1299,7 +1324,7 @@ void ndsWorldDraw(void)
      * and grows back when there is room; the polygon budget is fixed at 2000 */
     int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
     (void)hit; /* fixed at FAR_PERCENT for everything (user, 2026-12-17): no adaptation; the polygon cap is the engine's own 2048 */
-    s_farPct = FAR_PERCENT;
+    s_farPct = g_ndsFarPct;
     g_ndsGx.farPct = s_farPct;
     int32_t far = (int32_t)(uint16_t)g_farClipDepth * 8 * s_farPct / 100;
     if (far < 1024) far = 1024;
@@ -1572,7 +1597,7 @@ void ndsWorldDraw(void)
         memset(s_drawnNow, 0, tot);
     }
 
-    drawObjects(far * OBJ_FAR_PCT / FAR_PERCENT);
+    drawObjects(far * OBJ_FAR_PCT / g_ndsFarPct);
     s_lastElF = s_elF, s_lastElV = s_elV;
     s_lastTotF = faces + g_ndsGx.racerFaces + s_extraF, s_lastTotV = verts + s_extraV; /* verts already holds the racers' */
     PHASE(6);

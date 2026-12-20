@@ -219,6 +219,7 @@ int sr_hudFrame(void)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
+    g_srHudGroup = 0; /* a group left set by the last frame (the map dots) must not tag this frame's first quads */
     g_srIrisCount = 0;
     /* RenderHUD's demo / replay "R" (hud_full.c, binary 0x4CD71B), its arguments as the game passes them; drawn by
      * the scene (render/envmap.cpp) under the HUD (P09 WP4) */
@@ -244,6 +245,7 @@ int sr_hudView(int vp)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
+    g_srHudGroup = 0; /* a group left set by the last frame (the map dots) must not tag this frame's first quads */
     g_srIrisCount = 0;
     SetViewportFromConfig(g_viewportArray + vp * 21);
     setEnvR(vp == 0 && g_skipThisFrame == 0 && g_demoMode != DEMO_NONE);
@@ -265,6 +267,7 @@ int sr_hudOverlay(void)
 {
     s_hudFrame = 1;
     g_srHudCount = 0;
+    g_srHudGroup = 0; /* a group left set by the last frame (the map dots) must not tag this frame's first quads */
     g_srIrisCount = 0;
     SetViewportFromConfig(g_viewportArray + 4 * 21);
     DrawPauseOverlay();

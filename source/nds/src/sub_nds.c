@@ -42,6 +42,7 @@ static int s_bgDone;
 
 static uint8_t s_map[MAP_H][MAP_W];
 static int s_mapOk;
+int g_ndsMapDbg[8]; /* statistics page 2: [0] map quads seen, [1] group-1 quads (any size), [2] last size w<<8|h, [3] lit texels of the last read, [4] reads, [5] ok, [6] retries, [7] calls */
 static int s_mapEmpty, s_mapRetry; /* the last read had no pixels; frames since the first empty read */
 static uint16_t s_mapClut;
 static uint8_t s_mapU, s_mapV;
@@ -225,8 +226,11 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
     static unsigned s_odd;
     if (s_valid && s_mapShown && (++s_odd & 1)) { s_drawn = 1; return; }
     int mapX0 = 0, mapY0 = 0, haveMap = 0, redraw = !s_valid;
+    g_ndsMapDbg[7]++;
     for (int i = 0; i < n; i++) {
+        if (q[i].group == 1) g_ndsMapDbg[1]++, g_ndsMapDbg[2] = (q[i].w << 8) | q[i].h;
         if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
+        g_ndsMapDbg[0]++;
         if (!s_mapOk || s_mapClut != q[i].clut || s_mapU != q[i].u || s_mapV != q[i].v) {
             /* a picture read before the course's HUD page reached the shadow is all transparent: it is read again every 8th frame
              * (up to 75 times) and nothing is redrawn until it has pixels; a read costs 7680 texel lookups, a redraw the whole 48 KB */
@@ -237,7 +241,8 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
                 for (int y = 0; y < MAP_H; y++)
                     for (int x = 0; x < MAP_W; x++) lit += s_map[y][x] != 0;
                 s_mapEmpty = lit < 64;
-                if (!s_mapEmpty || s_mapRetry > 600) s_mapOk = 1, s_mapEmpty = 0, redraw = 1;
+                g_ndsMapDbg[3] = (int)lit, g_ndsMapDbg[4]++, g_ndsMapDbg[6] = s_mapRetry;
+                if (!s_mapEmpty || s_mapRetry > 600) g_ndsMapDbg[5] = 1, s_mapOk = 1, s_mapEmpty = 0, redraw = 1;
             }
         }
         mapX0 = q[i].x0, mapY0 = q[i].y0, haveMap = 1;
