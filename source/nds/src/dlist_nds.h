@@ -54,3 +54,10 @@ static inline void dlVertex(DlBuild *b, uint32_t colour, int u, int v, uint32_t 
     dlCmd(b, DL_OP_TEXCRD, 1, (uint32_t)(u & 0xFFFF) | ((uint32_t)v << 16), 0);
     dlCmd(b, DL_OP_VTX16, 2, xy, z);
 }
+
+/* the same without the colour: the vertices take the colour register as the CPU set it before the call */
+static inline void dlVertexNC(DlBuild *b, int u, int v, uint32_t xy, uint32_t z)
+{
+    dlCmd(b, DL_OP_TEXCRD, 1, (uint32_t)(u & 0xFFFF) | ((uint32_t)v << 16), 0);
+    dlCmd(b, DL_OP_VTX16, 2, xy, z);
+}

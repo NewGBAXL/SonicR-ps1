@@ -113,6 +113,7 @@ static uint32_t s_waitAcc, s_fq, s_fn;
 #define FIFO_SAMPLE() (s_fq += (GFX_STATUS >> 16) & 0x1FFu, s_fn++)
 #define PHASE(i) do { FIFO_SAMPLE(); g_ndsGx.prof[i] = (int)(ndsTicks() - t0); g_ndsGx.fifoAvg[i] = s_fn ? (int)(s_fq / s_fn) : -1; s_fq = s_fn = 0; } while (0) /* platform_nds.c: the 32.7 kHz tick */
 extern void ndsLoadingEnd(void); /* platform_nds.c */
+static uint8_t *s_ccT, *s_ccD; /* the faces' cull classes (cullFor), per track face / decoration face; NULL: not kept */
 static void bindCourse(const uint8_t *pack)
 {
     ndsLoadingEnd();
@@ -125,6 +126,9 @@ static void bindCourse(const uint8_t *pack)
     s_decos = (const struct SrDeco *)sr_packSection(pack, SRPK_ID('D', 'E', 'C', 'O'), &size);
     s_dv = (const struct SrVertex *)sr_packSection(pack, SRPK_ID('D', 'V', 'T', 'X'), &size);
     s_df = (const struct SrDecoFace *)sr_packSection(pack, SRPK_ID('D', 'F', 'A', 'C'), &size);
+    free(s_ccT), free(s_ccD); /* the faces' cull classes: worked out as the faces are first drawn */
+    s_ccT = (uint8_t *)calloc(s_info ? s_info->npfac : 0, 1);
+    s_ccD = (uint8_t *)calloc(s_info ? s_info->ndfac : 0, 1);
     s_dcl = (const struct SrDecoCluster *)sr_packSection(pack, SRPK_ID('D', 'C', 'L', 'U'), &size);
     s_grid = (const struct SrGridInfo *)sr_packSection(pack, SRPK_ID('G', 'R', 'I', 'D'), &size);
     s_gvis = sr_packSection(pack, SRPK_ID('G', 'V', 'I', 'S'), &size);
@@ -335,18 +339,19 @@ static inline uint32_t dlKey(void) { return g_ndsBindGen * 65599u + g_ndsRacerRe
 
 #ifndef NDS_NO_DLIST
 /* One limb of a racer's model baked once: its quads, then its triangles, each face's texture / palette commands, texture
- * coordinates and vertices; the colour is the model's average light (the per-vertex lighting of the PlayStation's tables
- * is simplified to one flat colour a model, user 2026-12-19). The limb's matrix is still loaded by hand each frame. */
+ * coordinates and vertices, without colours: the limb's colour is the average of this frame's per-vertex light over its
+ * vertices (the PlayStation's tables simplified to one colour a limb a frame, user 2026-12-20: one colour a model had
+ * left the racers without shading) and is set by the CPU before the call, with the limb's matrix. */
 struct LimbList {
     uint32_t key;
     uint32_t *w;          /* [0] = word count; NULL: not baked */
     uint16_t nverts, nfaces, noTex, page1;
     uint32_t lastTex, lastPal;
+    uint32_t recip;       /* 65536 / the limb's vertex count: the average light without a divide each frame */
     uint8_t failed;       /* too big for the buffer: drawn by hand */
 };
 struct ModelLists {
     const void *m, *verts, *faces;
-    uint32_t colour;      /* the model's average light as a GX colour */
     struct LimbList limb[SR_RACER_LIMBS];
 };
 #define N_ML (SR_RACER_MODELS + 4)
@@ -364,17 +369,6 @@ static struct ModelLists *modelLists(const struct SrRacerModel *m)
     for (unsigned l = 0; l < SR_RACER_LIMBS; l++) free(e->limb[l].w);
     memset(e, 0, sizeof *e);
     e->m = m, e->verts = m->verts, e->faces = m->faces;
-    uint32_t sr = 0, sg = 0, sb = 0;
-    const unsigned n = 32u * m->info->nverts;
-    for (unsigned i = 0; i < n; i++) {
-        const unsigned c = m->light[i];
-        sr += c & 31, sg += (c >> 5) & 31, sb += (c >> 10) & 31;
-    }
-    if (!n) sr = sg = sb = 16, e->colour = 0;
-    else {
-        const unsigned lmx = ((31u << 16) + lightMax(m) - 1) / lightMax(m);
-        e->colour = gxLight(((sr / n) & 31) | (((sg / n) & 31) << 5) | (((sb / n) & 31) << 10), lmx);
-    }
     return e;
 }
 
@@ -385,6 +379,7 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
     ll->w = 0, ll->failed = 0, ll->nverts = ll->nfaces = ll->noTex = ll->page1 = 0, ll->lastTex = ll->lastPal = 0xFFFFFFFFu;
     ll->key = dlKey();
     const struct SrCharLimb *L = &m->limbs[l];
+    ll->recip = L->vcount ? 65536u / L->vcount : 0;
     DlBuild b;
     dlInit(&b, s_rlTmp + 1, RL_TMP_WORDS);
     uint32_t lt = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
@@ -411,7 +406,7 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
             }
             for (int i = 0; i < nv; i++) {
                 const struct SrCharVertex *v = &m->verts[vi[i]];
-                dlVertex(&b, ml->colour, uvAxis(fu[i], umn, umx) >> sh, uvAxis(ft[i], tmn, tmx) >> sh,
+                dlVertexNC(&b, uvAxis(fu[i], umn, umx) >> sh, uvAxis(ft[i], tmn, tmx) >> sh,
                          ((uint32_t)(uint16_t)v->y << 16) | (uint16_t)v->x, (uint16_t)v->z);
             }
             ll->nverts += (uint16_t)nv, ll->nfaces++;
@@ -461,6 +456,16 @@ NDS_ITCM static void drawRacers(int32_t far, int *verts)
                 if (l < SR_RACER_LIMBS && !ll->failed) {
                     if (!ll->w) continue; /* no face of this limb has a texture */
                     if (*verts + ll->nverts > VERTEX_BUDGET) continue;
+                    {   /* this frame's light of the limb: the mean of its vertices' 15-bit colours */
+                        uint32_t sr = 0, sg = 0, sb = 0;
+                        const uint16_t *lt = rd->light + L->vfirst;
+                        for (unsigned i = 0; i < L->vcount; i++) {
+                            const uint32_t c = lt[i];
+                            sr += c & 31, sg += (c >> 5) & 31, sb += (c >> 10) & 31;
+                        }
+                        const uint32_t rcp = ll->recip;
+                        GFX_COLOR = gxLight((((sr * rcp) >> 16) & 31) | ((((sg * rcp) >> 16) & 31) << 5) | ((((sb * rcp) >> 16) & 31) << 10), lmx);
+                    }
                     glCallList(ll->w);
                     *verts += ll->nverts, faces += ll->nfaces;
                     dbg->faces += ll->nfaces, dbg->noTex += ll->noTex, dbg->page1 += ll->page1;
@@ -635,6 +640,24 @@ static inline void noteEligible(int nv)
 static inline uint32_t cullBits(unsigned faceFlags)
 {
     if ((faceFlags & 3) || g_ndsCull == 0) return POLY_CULL_NONE;
+    return g_ndsCull == 1 ? POLY_CULL_BACK : POLY_CULL_FRONT;
+}
+/* A face flagged "retry" (bit 0) is one the game culls by its second triangle when the first is a back face or has no area. The
+ * engine decides by the first three vertices, so such a face is culled by the engine too only when its first triangle has an area
+ * (worked out once a face and kept: 1 = cull, 2 = two sided); before this, nearly every face of a course drew two sided (user,
+ * 2026-12-20: the culling took out 16 of 1000). Bit 1 (no cull) always draws both sides. */
+static inline uint32_t cullFor(unsigned flags, uint8_t *cache, const struct SrVertex *a, const struct SrVertex *b, const struct SrVertex *c)
+{
+    if (g_ndsCull == 0 || (flags & 2)) return POLY_CULL_NONE;
+    if (flags & 1) {
+        uint8_t k = cache ? *cache : 2;
+        if (!k) {
+            const int64_t bx = b->x - a->x, by = b->y - a->y, bz = b->z - a->z, cx = c->x - a->x, cy = c->y - a->y, cz = c->z - a->z;
+            k = (by * cz - bz * cy) | (bz * cx - bx * cz) | (bx * cy - by * cx) ? 1 : 2;
+            *cache = k;
+        }
+        if (k == 2) return POLY_CULL_NONE;
+    }
     return g_ndsCull == 1 ? POLY_CULL_BACK : POLY_CULL_FRONT;
 }
 
@@ -1229,7 +1252,7 @@ void ndsWorldDraw(void)
     }
     if (!s_info || !s_parts || !s_pv || !s_pf || !s_tref) return;
 
-    g_ndsGx.stripFaces = g_ndsGx.stripSame = g_ndsGx.stripUv = 0;
+    g_ndsGx.stripFaces = g_ndsGx.stripSame = g_ndsGx.stripUv = g_ndsGx.strips = 0;
     g_ndsGx.polyRam = GFX_POLYGON_RAM_USAGE;
     g_ndsGx.vtxRam = GFX_VERTEX_RAM_USAGE;
 
@@ -1393,6 +1416,12 @@ void ndsWorldDraw(void)
                 s_stepPrev[idx] = (uint8_t)lodStep;
             }
             const int facesBefore = faces;
+            /* Quad strips: a part is a row of quads whose vertices 2k, 2k + 1 are shared with the next face. When the next face
+             * carries the same texture slot, culling, colours and texture coordinates on the shared edge, it goes out as the
+             * strip's next pair of vertices (2 instead of 4); anything else starts a new strip. (user + a reviewer, 2026-12-20) */
+            int stOpen = 0, stU3 = 0, stW3 = 0, stU2 = 0, stW2 = 0;
+            const struct SrVertex *stQ3 = 0, *stQ2 = 0;
+            uint32_t stC3 = 0, stC2 = 0, stTex = 0, stPal = 0, stCull = 0;
             for (unsigned k = 0; k < p->fcount;) {
                 FIFO_SAMPLE();
                 if (VERTS_NOW(verts) + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); skipV += (int)(p->fcount - k); break; }
@@ -1426,18 +1455,28 @@ void ndsWorldDraw(void)
                     c0 = gxColour(q0->rgb & 0x7FFF); c1 = gxColour(q1->rgb & 0x7FFF);
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
                 }
-                bindTex(&slot[ti]);
-                {
-                    const uint32_t cb = cullBits(fk->flags);
+                const uint32_t cb = cullFor(fk->flags, s_ccT ? &s_ccT[fk - s_pf] : 0, &v[2 * (k - run)], &v[2 * (k - run) + 1], &v[2 * (k - run) + 3]);
+                const int cont = stOpen && q0 == stQ3 && q1 == stQ2 && u[0] == stU3 && w[0] == stW3 && u[1] == stU2 && w[1] == stW2
+                                 && c0 == stC3 && c1 == stC2 && slot[ti].tex == stTex && slot[ti].pal == stPal && cb == stCull;
+                if (cont) {
+                    if (cb != POLY_CULL_NONE) noteEligible(2);
+                    vtx(q3, c3, u[3], w[3]); /* the strip's next pair: the far edge, left then right */
+                    vtx(q2, c2, u[2], w[2]);
+                    verts += 2;
+                    g_ndsGx.strips++;
+                } else {
+                    bindTex(&slot[ti]);
                     if (cb != s_curCull) s_curCull = cb, GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
                     if (cb != POLY_CULL_NONE) noteEligible(4);
+                    GFX_BEGIN = 3; /* quad strip: the first quad is v0 v1 v3 v2 of the pairs sent, i.e. q0 q1 q2 q3 */
+                    vtx(q0, c0, u[0], w[0]);
+                    vtx(q1, c1, u[1], w[1]);
+                    vtx(q3, c3, u[3], w[3]);
+                    vtx(q2, c2, u[2], w[2]);
+                    verts += 4;
                 }
-                GFX_BEGIN = 1;
-                vtx(q0, c0, u[0], w[0]);
-                vtx(q1, c1, u[1], w[1]);
-                vtx(q2, c2, u[2], w[2]);
-                vtx(q3, c3, u[3], w[3]);
-                verts += 4;
+                stOpen = 1, stQ3 = q3, stQ2 = q2, stU3 = u[3], stW3 = w[3], stU2 = u[2], stW2 = w[2];
+                stC3 = c3, stC2 = c2, stTex = slot[ti].tex, stPal = slot[ti].pal, stCull = cb;
                 faces++;
                 if (run > 1) g_ndsGx.stripFaces += (int)run; /* now: faces that were merged into a far quad */
             }
@@ -1498,7 +1537,7 @@ void ndsWorldDraw(void)
                         }
                         bindTex(&slot[ti]);
                         {   /* a face of the other cull setting starts a new run of polygons (the format is latched at BEGIN) */
-                            const uint32_t cb = cullBits(f->flags);
+                            const uint32_t cb = cullFor(f->flags, s_ccD ? &s_ccD[f - s_df] : 0, &dv[s0], &dv[s1], &dv[s2]);
                             if (cb != s_curCull) {
                                 s_curCull = cb;
                                 GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
