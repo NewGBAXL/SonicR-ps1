@@ -42,7 +42,7 @@ static int s_bgDone;
 
 static uint8_t s_map[MAP_H][MAP_W];
 static int s_mapOk;
-static int s_mapTries; /* empty reads of the map since the last course load */
+static int s_mapEmpty, s_mapRetry; /* the last read had no pixels; frames since the first empty read */
 static uint16_t s_mapClut;
 static uint8_t s_mapU, s_mapV;
 
@@ -100,7 +100,7 @@ static void resetCaches(void)
     s_nSpr = 0;
     s_poolUsed = 0;
     s_mapOk = 0;
-    s_mapTries = 0;
+    s_mapEmpty = s_mapRetry = 0;
     s_valid = 0;
     palIndex(0x80007FFFu);
     bgPalette();
@@ -228,15 +228,17 @@ void ndsSubHud(const struct SrHudQuad *q, int n)
     for (int i = 0; i < n; i++) {
         if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
         if (!s_mapOk || s_mapClut != q[i].clut || s_mapU != q[i].u || s_mapV != q[i].v) {
-            readRect(q[i].tpage, q[i].clut, q[i].u, q[i].v, MAP_W, MAP_H, &s_map[0][0], MAP_W);
-            s_mapClut = q[i].clut, s_mapU = q[i].u, s_mapV = q[i].v;
-            /* a picture read before the course's HUD page reached the shadow is all transparent and would stay that way:
-             * an empty read is tried again on the next frames (up to 600) */
-            unsigned lit = 0;
-            for (int y = 0; y < MAP_H; y++)
-                for (int x = 0; x < MAP_W; x++) lit += s_map[y][x] != 0;
-            s_mapOk = lit >= 64 || ++s_mapTries >= 600;
-            redraw = 1;
+            /* a picture read before the course's HUD page reached the shadow is all transparent: it is read again every 8th frame
+             * (up to 75 times) and nothing is redrawn until it has pixels; a read costs 7680 texel lookups, a redraw the whole 48 KB */
+            if (!s_mapEmpty || s_mapRetry++ % 8 == 0) {
+                readRect(q[i].tpage, q[i].clut, q[i].u, q[i].v, MAP_W, MAP_H, &s_map[0][0], MAP_W);
+                s_mapClut = q[i].clut, s_mapU = q[i].u, s_mapV = q[i].v;
+                unsigned lit = 0;
+                for (int y = 0; y < MAP_H; y++)
+                    for (int x = 0; x < MAP_W; x++) lit += s_map[y][x] != 0;
+                s_mapEmpty = lit < 64;
+                if (!s_mapEmpty || s_mapRetry > 600) s_mapOk = 1, s_mapEmpty = 0, redraw = 1;
+            }
         }
         mapX0 = q[i].x0, mapY0 = q[i].y0, haveMap = 1;
     }
