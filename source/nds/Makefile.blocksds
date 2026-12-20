@@ -33,6 +33,31 @@ CFLAGS := -std=gnu11 -O2 -g $(ARCH) -ffunction-sections -fdata-sections -specs=$
 LDFLAGS := $(ARCH) -L$(BLOCKSDS)/libs/libnds/lib -L$(BLOCKSDS)/libs/maxmod/lib -Wl,--gc-sections -Wl,-Map,$(OUTPUT).map \
            -Wl,--start-group -lmm9 -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
 
+# Fast maths (source/nds/fastmath, user 2026-12-20). FASTMATH=div (default): the integer divides on the hardware divider (hwdiv.s),
+# wrapped over the compiler's __aeabi_* calls, in ITCM. FASTMATH=all: also the float kit of dsmath_*.s (the game's shared logic has no
+# float: it only matters for code that still calls soft float / libm), FASTMATH=0: none.
+FASTMATH ?= div
+FM_OBJS :=
+ifeq ($(FASTMATH),div)
+FM_OBJS := $(BUILDDIR)/fastmath/hwdiv.o
+LDFLAGS += $(foreach w,__aeabi_uldivmod __aeabi_ldivmod __aeabi_idiv __aeabi_idivmod __aeabi_uidiv __aeabi_uidivmod,-Wl,--wrap=$(w))
+endif
+ifeq ($(FASTMATH),all)
+FM_OBJS := $(BUILDDIR)/fastmath/hwdiv.o $(patsubst fastmath/%.s,$(BUILDDIR)/fastmath/%.o,$(wildcard fastmath/dsmath_*.s)) \
+           $(BUILDDIR)/fastmath/dsmath_ref.o
+FM_WRAPS := $(sort $(patsubst __wrap_%,%,$(shell grep -ho '__wrap_[A-Za-z0-9_]*' fastmath/dsmath_*.s)) __aeabi_uldivmod __aeabi_ldivmod __aeabi_idiv __aeabi_idivmod __aeabi_uidiv __aeabi_uidivmod)
+LDFLAGS += $(foreach w,$(FM_WRAPS),-Wl,--wrap=$(w))
+endif
+OBJS += $(FM_OBJS)
+
+$(BUILDDIR)/fastmath/%.o: fastmath/%.s
+	@mkdir -p $(dir $@)
+	$(CC) -mcpu=arm946e-s+nofp -c -o $@ $<
+
+$(BUILDDIR)/fastmath/%.o: fastmath/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -marm -MMD -MP -c -o $@ $<
+
 .PHONY: all clean
 all: $(OUTPUT).nds
 
@@ -56,6 +81,9 @@ $(BUILDDIR)/nds/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
+ifeq ($(ITCM),0)
+CFLAGS += -DNDS_NO_ITCM # the hot loops stay in main RAM
+endif
 ifeq ($(DLIST),0)
 CFLAGS += -DNDS_NO_DLIST # draw the ground and the racers without baked display lists
 endif

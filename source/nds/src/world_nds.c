@@ -433,7 +433,7 @@ static void bakeLimb(const struct SrRacerModel *m, unsigned l, struct ModelLists
 #endif
 
 /* the racers (Sonic and the others the game shows), before the track so that the vertex budget never costs them */
-static void drawRacers(int32_t far, int *verts)
+NDS_ITCM static void drawRacers(int32_t far, int *verts)
 {
     if (!s_recip[1]) recipInit();
     sr_racersLoad(); /* reads the race's racer packs when the set changed (once per race) */
@@ -722,7 +722,7 @@ static void bakeGround(struct GroundList *gl, unsigned id, const struct SrGridIn
 }
 #endif
 
-static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, int32_t far, int *verts, int *faces)
+NDS_ITCM static void drawGround(const int16_t m[9], int32_t cx, int32_t cy, int32_t cz, int32_t far, int *verts, int *faces)
 {
     if (!s_grid) return;
     const struct SrGridInfo *g = s_grid;
@@ -869,7 +869,7 @@ static inline int objDepth(int32_t d)
     return z > 0x0FFE ? 0x0FFE : z < -3800 ? -3800 : z; /* the HUD is nearer still */
 }
 
-static void drawObjects(int32_t far)
+NDS_ITCM static void drawObjects(int32_t far)
 {
     static struct SrQuad bills[384];
     struct SrObjStats st;

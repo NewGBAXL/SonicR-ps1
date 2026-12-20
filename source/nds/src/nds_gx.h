@@ -3,6 +3,12 @@
  */
 #ifndef NDS_GX_H
 #define NDS_GX_H
+/* the hot drawing loops run from ITCM (32 KB, single cycle); make ITCM=0 leaves them in main RAM (a link error "ITCM overflowed" = take some out) */
+#if !defined(NDS_NO_ITCM) && defined(__arm__)
+#define NDS_ITCM __attribute__((section(".itcm.text.nds")))
+#else
+#define NDS_ITCM
+#endif
 
 #include <stdint.h>
 

@@ -30,7 +30,18 @@
 #endif
 
 /* p * 2^63 >= T * q, exactly (p, q <= 2^31, T <= 2^63). */
-static int ratioAtLeast(uint32_t p, uint32_t q, uint64_t t)
+/* Sonic R DS (2026-12-20): the integer square root on the ARM9's square root unit (exact: the floor of the root, as the bit loop
+ * below gives), and the angle search in ITCM. SR_FAST is empty everywhere else. */
+#if defined(SONICR_NDS) && defined(__arm__) && !defined(NDS_NO_ITCM)
+#define SR_FAST __attribute__((section(".itcm.text.sr_imath")))
+#define SR_HWSQRT 1
+#elif defined(SONICR_NDS) && defined(__arm__)
+#define SR_FAST
+#define SR_HWSQRT 1
+#else
+#define SR_FAST
+#endif
+SR_FAST static int ratioAtLeast(uint32_t p, uint32_t q, uint64_t t)
 {
     const uint64_t lo = (uint64_t)(uint32_t)t * q;
     const uint64_t hi = (uint64_t)(uint32_t)(t >> 32) * q + (lo >> 32);
@@ -40,7 +51,7 @@ static int ratioAtLeast(uint32_t p, uint32_t q, uint64_t t)
 }
 
 /* p * 2^63 == T * q exactly */
-static int ratioEqual(uint32_t p, uint32_t q, uint64_t t)
+SR_FAST static int ratioEqual(uint32_t p, uint32_t q, uint64_t t)
 {
     const uint64_t lo = (uint64_t)(uint32_t)t * q;
     const uint64_t hi = (uint64_t)(uint32_t)(t >> 32) * q + (lo >> 32);
@@ -48,13 +59,13 @@ static int ratioEqual(uint32_t p, uint32_t q, uint64_t t)
 }
 
 /* tangent of step boundary k = 0..512 of the first octant */
-static uint64_t stepTan(int32_t k)
+SR_FAST static uint64_t stepTan(int32_t k)
 {
     return sr_atanHalfTan[2 * k];
 }
 
 /* floor(atan(p / q) * 4096 / pi) for 0 < p < q: 0..1023 (never on a boundary). */
-static int32_t octantHalves(uint32_t p, uint32_t q)
+SR_FAST static int32_t octantHalves(uint32_t p, uint32_t q)
 {
     /* first guess: atan in Q8 half steps, linear between the 33 entries of atan(i / 32) */
     const uint32_t r = (uint32_t)(((uint64_t)p << 15) / q); /* Q15, < 32768 */
@@ -76,7 +87,7 @@ static int32_t octantHalves(uint32_t p, uint32_t q)
 #define SR_DELTA_L_EXTRA 7
 
 /* eps_K (1 + T^2) in Q63 for boundary K and tangent T (Q63): the first-order change of the tangent. */
-static uint64_t tanShift(uint32_t k, uint64_t t, uint64_t d, int extra)
+SR_FAST static uint64_t tanShift(uint32_t k, uint64_t t, uint64_t d, int extra)
 {
     const uint64_t t31 = t >> 32;                             /* Q31 */
     const uint64_t sec2 = (1ull << 31) + ((t31 * t31) >> 31); /* 1 + T^2, Q31 */
@@ -85,7 +96,7 @@ static uint64_t tanShift(uint32_t k, uint64_t t, uint64_t d, int extra)
 }
 
 /* p / q >= t + s (sgn = +1) or >= t - s (sgn = -1), s >= 0; a negative right side is always below */
-static int ratioAtLeastShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int sgn)
+SR_FAST static int ratioAtLeastShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int sgn)
 {
     if (sgn < 0) {
         if (s > t) return 1;
@@ -95,7 +106,7 @@ static int ratioAtLeastShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int
 }
 
 /* p / q <= t + sgn s */
-static int ratioAtMostShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int sgn)
+SR_FAST static int ratioAtMostShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int sgn)
 {
     if (sgn < 0) {
         if (s > t) return 0;
@@ -108,7 +119,7 @@ static int ratioAtMostShift(uint32_t p, uint32_t q, uint64_t t, uint64_t s, int 
 
 /* Is the angle atan2(ay, +-ax) >= theta_K + sgn * eps_K (theta_K = K steps)? The quadrant's case fixes which
  * ratio is compared with which octant boundary; K must lie in the angle's own octant or on its edge. */
-static int angleAtLeast(uint32_t ay, uint32_t ax, int xneg, int32_t K, uint64_t d, int extra, int sgn)
+SR_FAST static int angleAtLeast(uint32_t ay, uint32_t ax, int xneg, int32_t K, uint64_t d, int extra, int sgn)
 {
     if (!xneg) {
         if (ay < ax) { /* theta = atan(p / q): p / q >= tan(theta_K + s) */
@@ -136,7 +147,7 @@ static int angleAtLeast(uint32_t ay, uint32_t ax, int xneg, int32_t K, uint64_t 
 }
 
 /* half steps of atan2(ay, +-ax), 0..4096, for ay, ax > 0, ay != ax: never on a boundary */
-static int32_t halves(uint32_t ay, uint32_t ax, int xneg)
+SR_FAST static int32_t halves(uint32_t ay, uint32_t ax, int xneg)
 {
     int32_t psi; /* the first quadrant's angle */
     if (ay < ax) {
@@ -147,7 +158,7 @@ static int32_t halves(uint32_t ay, uint32_t ax, int xneg)
     return xneg ? 4095 - psi : psi; /* floor(4096 - (psi + frac)) */
 }
 
-int32_t SR_IMATH_API(sr_atan2Steps)(int32_t y, int32_t x, int spelling)
+SR_FAST int32_t SR_IMATH_API(sr_atan2Steps)(int32_t y, int32_t x, int spelling)
 {
     const uint32_t ay = y < 0 ? 0u - (uint32_t)y : (uint32_t)y;
     const uint32_t ax = x < 0 ? 0u - (uint32_t)x : (uint32_t)x;
@@ -202,6 +213,24 @@ static uint32_t isqrt32(uint32_t v)
     return root;
 }
 
+#ifdef SR_HWSQRT
+/* REG_SQRTCNT 0x040002B0 (bit 0: 64 bit argument, bit 15: busy), result 0x040002B4, argument 0x040002B8; 13 cycles, interrupts held off */
+SR_FAST uint32_t sr_isqrt64(uint64_t n)
+{
+    unsigned sr;
+    __asm__ volatile("mrs %0, cpsr" : "=r"(sr));
+    __asm__ volatile("msr cpsr_c, %0" ::"r"(sr | 0x80) : "memory");
+    volatile uint16_t *cnt = (volatile uint16_t *)0x040002B0;
+    volatile uint32_t *param = (volatile uint32_t *)0x040002B8;
+    volatile uint32_t *res = (volatile uint32_t *)0x040002B4;
+    *cnt = 1;
+    param[0] = (uint32_t)n, param[1] = (uint32_t)(n >> 32);
+    while (*cnt & 0x8000) {}
+    const uint32_t r = *res;
+    __asm__ volatile("msr cpsr_c, %0" ::"r"(sr) : "memory");
+    return r;
+}
+#else
 uint32_t sr_isqrt64(uint64_t n)
 {
     if (n <= 0xffffffffu) return isqrt32((uint32_t)n);
@@ -219,6 +248,7 @@ uint32_t sr_isqrt64(uint64_t n)
     }
     return (uint32_t)root;
 }
+#endif
 
 int32_t SR_IMATH_API(sr_sqrtD)(int64_t n)
 {
