@@ -622,7 +622,9 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
  * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
  * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
 int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
-static uint32_t s_curCull;
+static uint32_t s_curFmt; /* the polygon format last written for the track / decorations (alpha, cull, id) */
+static int s_trackAlpha = 31; /* Radiant Emerald's track is a little translucent (user, 2026-12-20: about 20 %); everything else opaque */
+#define TRACK_FMT(alpha, cb) (POLY_ALPHA(alpha) | (cb) | POLY_ID(1))
 /* The faces the engine culls take no room in its polygon / vertex memory, so the budget counts them by the share that the last
  * frame's real memory showed they keep (Q8: 256 = all of them, as before the culling). savP / savV: what this frame's culled-
  * eligible faces were counted too much, in Q8 (the loops compare faces - (savP >> 8)). */
@@ -1376,8 +1378,9 @@ void ndsWorldDraw(void)
     s_zBias = 0;
     loadProjection(far + far / 2, 0);
 
-    s_curCull = cullBits(0);
-    GFX_POLY_FORMAT = POLY_ALPHA(31) | s_curCull | POLY_ID(1);
+    s_trackAlpha = s_info->course == 5 ? 25 : 31; /* 25 / 31: 19 % translucent */
+    s_curFmt = TRACK_FMT(s_trackAlpha, cullBits(0));
+    GFX_POLY_FORMAT = s_curFmt;
     int32_t rv[9];
     for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
 
@@ -1466,7 +1469,7 @@ void ndsWorldDraw(void)
                     g_ndsGx.strips++;
                 } else {
                     bindTex(&slot[ti]);
-                    if (cb != s_curCull) s_curCull = cb, GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
+                    if (TRACK_FMT(s_trackAlpha, cb) != s_curFmt) s_curFmt = TRACK_FMT(s_trackAlpha, cb), GFX_POLY_FORMAT = s_curFmt;
                     if (cb != POLY_CULL_NONE) noteEligible(4);
                     GFX_BEGIN = 3; /* quad strip: the first quad is v0 v1 v3 v2 of the pairs sent, i.e. q0 q1 q2 q3 */
                     vtx(q0, c0, u[0], w[0]);
@@ -1538,9 +1541,9 @@ void ndsWorldDraw(void)
                         bindTex(&slot[ti]);
                         {   /* a face of the other cull setting starts a new run of polygons (the format is latched at BEGIN) */
                             const uint32_t cb = cullFor(f->flags, s_ccD ? &s_ccD[f - s_df] : 0, &dv[s0], &dv[s1], &dv[s2]);
-                            if (cb != s_curCull) {
-                                s_curCull = cb;
-                                GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
+                            if (TRACK_FMT(31, cb) != s_curFmt) {
+                                s_curFmt = TRACK_FMT(31, cb); /* decorations are opaque */
+                                GFX_POLY_FORMAT = s_curFmt;
                                 GFX_BEGIN = quad ? 1 : 0;
                             }
                             if (cb != POLY_CULL_NONE) noteEligible(quad ? 4 : 3);
