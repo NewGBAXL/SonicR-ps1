@@ -69,6 +69,8 @@ extern volatile uint32_t nds_shim_gfx[16];
 #define GL_ANTIALIAS  (1 << 4)
 #define GL_MAX_DEPTH  0x7FFF
 #define POLY_CULL_NONE (3 << 6)
+#define POLY_CULL_BACK (1 << 6)
+#define POLY_CULL_FRONT (2 << 6)
 static inline uint32_t POLY_ALPHA(uint32_t n) { return n << 16; }
 static inline uint32_t POLY_ID(uint32_t n) { return n << 24; }
 enum { VRAM_A_LCD, VRAM_A_TEXTURE, VRAM_B_LCD, VRAM_B_TEXTURE, VRAM_C_LCD, VRAM_C_TEXTURE, VRAM_D_LCD, VRAM_D_TEXTURE,

@@ -488,6 +488,19 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
     return 1;
 }
 
+/* Back-face culling (user + a reviewer, 2026-12-19): the game culls track and decoration faces itself (TrackBackfaceCross: a
+ * negative cross product is a back face), except the faces flagged bit 1 (no cull) and, for a quad, bit 0 (retry: the
+ * second triangle may still face the eye). Those draw both sides here, every other face goes out with the geometry
+ * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
+ * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
+int g_ndsCull = 1;
+static uint32_t s_curCull;
+static inline uint32_t cullBits(unsigned faceFlags)
+{
+    if ((faceFlags & 3) || g_ndsCull == 0) return POLY_CULL_NONE;
+    return g_ndsCull == 1 ? POLY_CULL_BACK : POLY_CULL_FRONT;
+}
+
 typedef struct {
     int32_t z;
     int32_t key; /* z, less a bonus for what the last frame drew: the order the budget is spent in */
@@ -1111,7 +1124,8 @@ void ndsWorldDraw(void)
     s_zBias = 0;
     loadProjection(far + far / 2, 0);
 
-    GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(1);
+    s_curCull = cullBits(0);
+    GFX_POLY_FORMAT = POLY_ALPHA(31) | s_curCull | POLY_ID(1);
     int32_t rv[9];
     for (unsigned i = 0; i < 9; i++) rv[i] = m[i];
 
@@ -1156,7 +1170,7 @@ void ndsWorldDraw(void)
                 if (faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); skipP += (int)(p->fcount - k); break; }
                 const unsigned ti = f[k].tref;
                 unsigned run = 1;
-                while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x80) == 0) run++;
+                while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x83) == 0) run++;
                 const unsigned last = k + run - 1;
                 const struct SrStripFace *fk = &f[k];
                 k += run;
@@ -1184,6 +1198,10 @@ void ndsWorldDraw(void)
                     c2 = gxColour(q2->rgb & 0x7FFF); c3 = gxColour(q3->rgb & 0x7FFF);
                 }
                 bindTex(&slot[ti]);
+                {
+                    const uint32_t cb = cullBits(fk->flags);
+                    if (cb != s_curCull) s_curCull = cb, GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
+                }
                 GFX_BEGIN = 1;
                 vtx(q0, c0, u[0], w[0]);
                 vtx(q1, c1, u[1], w[1]);
@@ -1249,6 +1267,14 @@ void ndsWorldDraw(void)
                             if (zmin > s_fog1) continue;
                         }
                         bindTex(&slot[ti]);
+                        {   /* a face of the other cull setting starts a new run of polygons (the format is latched at BEGIN) */
+                            const uint32_t cb = cullBits(f->flags);
+                            if (cb != s_curCull) {
+                                s_curCull = cb;
+                                GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
+                                GFX_BEGIN = quad ? 1 : 0;
+                            }
+                        }
                         int u[4], w[4];
                         texCorners(&s_tref[ti], quad ? 4 : 3, u, w);
                         vtx(&dv[s0], gxColour(fading ? fade15(dv[s0].rgb & 0x7FFF, z0) : dv[s0].rgb & 0x7FFF), u[0], w[0]);

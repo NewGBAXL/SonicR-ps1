@@ -31,6 +31,7 @@
 #include "pad_bits.h"
 #include "sonicr_types.h"
 #include <dirent.h>
+extern int g_ndsCull; /* world_nds.c */
 #include "sonicr_globals.h"
 #include "nds_gx.h"
 extern int g_raceElapsedSec; /* globals_extra.c: seconds since the race timer base */
@@ -138,7 +139,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
                 snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
-                snprintf(l[6], 32, "skip vtx%d pol%d tex%d", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT);
+                snprintf(l[6], 32, "skip v%d p%d t%d cull %s", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT, g_ndsCull == 0 ? "off" : g_ndsCull == 1 ? "back" : "front");
             } else if (page == 4) { /* every texture page: owner, bits, KiB, h = halved */
                 snprintf(l[0], 32, "[5/5] pages %d/512K pal %d", g_ndsGx.texKb, g_ndsGx.pals);
                 for (int r = 1; r < 7; r++) l[r][0] = 0;
@@ -269,6 +270,12 @@ static unsigned short pad_bits(void)
 {
     scanKeys();
     const uint32_t k = keysHeld();
+    {   /* L + R held, Y pressed: the face culling mode (off / back / front), see world_nds.c */
+        static int wasY;
+        const int y = (k & KEY_L) && (k & KEY_R) && (k & KEY_Y);
+        if (y && !wasY) g_ndsCull = (g_ndsCull + 1) % 3;
+        wasY = y;
+    }
     unsigned short b = 0;
     if (k & KEY_LEFT)   b |= PAD_LEFT;
     if (k & KEY_RIGHT)  b |= PAD_RIGHT;
