@@ -30,6 +30,7 @@
 #include "platform.h"
 #include "pad_bits.h"
 #include "sonicr_types.h"
+#include <dirent.h>
 #include "sonicr_globals.h"
 #include "nds_gx.h"
 extern int g_raceElapsedSec; /* globals_extra.c: seconds since the race timer base */
@@ -323,7 +324,20 @@ int platform_init(int width, int height, int fullscreen, const char *title)
 }
 
 void platform_shutdown(void) {}
-const char *platform_base_path(void) { return DATA_DIR; } /* the card folder with the user's Sonic R data (fat:/sonicr) */
+/* the card folder with the user's Sonic R data. A DS (or a DSi in DS mode) mounts the card as fat:, a DSi program (Twilight Menu,
+ * hiyaCFW) as sd:, so each name is tried, then the default device (user, 2026-12-19: a DSi through Twilight Menu did not find
+ * fat:/sonicr). The first that opens as a folder is the one used. */
+const char *platform_base_path(void)
+{
+    static const char *const cand[] = {DATA_DIR, "sd:/sonicr", "fat:/sonicr", "/sonicr", "sd:/SonicR", "fat:/SonicR"};
+    static const char *chosen;
+    if (chosen) return chosen;
+    for (unsigned i = 0; i < sizeof cand / sizeof cand[0]; i++) {
+        DIR *d = opendir(cand[i]);
+        if (d) { closedir(d); chosen = cand[i]; return chosen; }
+    }
+    return DATA_DIR; /* none opens: main() reports the folder it tried */
+}
 int platform_audio_init(void) { return 0; }
 void platform_audio_shutdown(void) {}
 void platform_gl_swap(void) {}
@@ -516,7 +530,7 @@ int main(void)
     iprintf("stage 2: timers up\n"); stagePause(); STAGE_HALT(2);
 
     if (!fatInitDefault()) {
-        sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr.");
+        sr_consoleStop("No card: fatInitDefault failed. The game data is read from fat:/sonicr (sd:/sonicr on a DSi).");
     }
     iprintf("stage 3: card ok\n"); stagePause(); STAGE_HALT(3);
 

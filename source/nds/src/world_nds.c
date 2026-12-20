@@ -44,9 +44,9 @@ static int skipV, skipP, skipT; /* why faces were dropped this frame: vertex roo
 struct NdsRacerDbg g_ndsRacerDbg[5];
 
 #define GROUND_FAR_PCT 100   /* the flat ground's draw distance, % of the PC's */
-#define FAR_PERCENT   50     /* the draw distance of the track and the scenery: 50 % of the PC's (user, 2026-12-19; 30 % before, 40 % was tried on 12-18 and went back for stability: watch the polygon / vertex counters) */
+#define FAR_PERCENT   35     /* the draw distance of the track and the scenery: 35 % of the PC's (user, 2026-12-19; 30 % before, 50 % tried the same day, 40 % was tried on 12-18 and went back for stability: watch the polygon / vertex counters) */
 #define OBJ_FAR_PCT   30     /* the rings, the items and the other billboards keep their old reach: 30 % of the PC's */
-#define LOD_ABS_PCT   6      /* the ground's LOD page starts at 6 % of the PC's distance (it was 20 % of the 30 %) */
+#define LOD_ABS_PCT   12     /* the ground's LOD page starts at 12 % of the PC's distance (6 % was too near the player: user, 2026-12-19) */
 #define HUD_DX        16     /* the 1:1 HUD is moved half a DS pixel right and down (GX clip units: 32 a pixel across, 42.7 down) */
 #define HUD_DY        21
 #define NEAR_PLANE    32
@@ -490,8 +490,18 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
 
 typedef struct {
     int32_t z;
+    int32_t key; /* z, less a bonus for what the last frame drew: the order the budget is spent in */
     uint16_t idx;
 } Cand;
+
+/* Flicker (user, 2026-12-19): what sits at the edge of the polygon / vertex budget, or at a level-of-detail threshold, flipped
+ * from one frame to the next as the camera moved by a few units. A part or decoration that the last frame drew now sorts a
+ * share of the draw distance nearer than it is, so it keeps its place against the newcomers (the nearest still come first);
+ * the run length of a far part's merged faces changes only after the depth has moved a margin past the threshold. */
+#define KEEP_IDX     8192
+#define KEEP_BONUS(far) ((far) / 6)
+#define LOD_MARGIN(far) ((far) / 20)
+static uint8_t s_drawnPrev[KEEP_IDX], s_drawnNow[KEEP_IDX], s_stepPrev[KEEP_IDX];
 
 /* ---- the ground grid (RenderPlayfieldGridD3D): 128 x 128 tiles at y = 0 ------------------------------------- */
 
@@ -1056,6 +1066,7 @@ void ndsWorldDraw(void)
         if (!sphereVisible(m, cx, cy, cz, ox, oy, oz, r, far, &vz)) continue;
         if (nc < MAX_CAND) { /* collected unsorted; a counting sort by depth follows (the insertion sort cost O(n^2) moves) */
             raw[nc].z = vz;
+            raw[nc].key = i < KEEP_IDX && s_drawnPrev[i] ? vz - KEEP_BONUS(far) : vz;
             raw[nc].idx = (uint16_t)i;
             nc++;
         }
@@ -1065,13 +1076,13 @@ void ndsWorldDraw(void)
         for (int i = 0; i <= 128; i++) bins[i] = 0;
         const uint32_t inv = (uint32_t)((128u << 16) / (uint32_t)(far > 0 ? far : 1)); /* one division */
         for (unsigned i = 0; i < nc; i++) {
-            int b = raw[i].z <= 0 ? 0 : (int)(((uint32_t)raw[i].z * inv) >> 16);
+            int b = raw[i].key <= 0 ? 0 : (int)(((uint32_t)raw[i].key * inv) >> 16);
             if (b > 127) b = 127;
             bins[b + 1]++;
         }
         for (int i = 0; i < 128; i++) bins[i + 1] += bins[i];
         for (unsigned i = 0; i < nc; i++) {
-            int b = raw[i].z <= 0 ? 0 : (int)(((uint32_t)raw[i].z * inv) >> 16);
+            int b = raw[i].key <= 0 ? 0 : (int)(((uint32_t)raw[i].key * inv) >> 16);
             if (b > 127) b = 127;
             cand[bins[b]++] = raw[i];
         }
@@ -1126,7 +1137,19 @@ void ndsWorldDraw(void)
              * with merged faces: a run of faces on one texture becomes one quad from the first near edge to the last far
              * edge (the texel cell stretched over the run), 2 faces a quad beyond 35 % of the draw distance and 3 beyond
              * 65 %. Half the polygons for the far road, and no quad that appears and vanishes one by one. */
-            const unsigned lodStep = cand[c].z > far * 65 / 100 ? 3u : cand[c].z > far * 35 / 100 ? 2u : 1u;
+            unsigned lodStep = cand[c].z > far * 65 / 100 ? 3u : cand[c].z > far * 35 / 100 ? 2u : 1u;
+            if (idx < KEEP_IDX) { /* the step of the last frame stays until the depth is a margin past the threshold */
+                const unsigned prev = s_stepPrev[idx];
+                if (prev && prev != lodStep) {
+                    const int32_t zz = cand[c].z, mg = LOD_MARGIN(far);
+                    const int32_t t1 = far * 35 / 100, t2 = far * 65 / 100;
+                    if (prev == 1 && zz < t1 + mg) lodStep = 1;
+                    else if (prev == 2 && zz > t1 - mg && zz < t2 + mg) lodStep = 2;
+                    else if (prev == 3 && zz > t2 - mg) lodStep = 3;
+                }
+                s_stepPrev[idx] = (uint8_t)lodStep;
+            }
+            const int facesBefore = faces;
             for (unsigned k = 0; k < p->fcount;) {
                 FIFO_SAMPLE();
                 if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); skipV += (int)(p->fcount - k); break; }
@@ -1171,8 +1194,10 @@ void ndsWorldDraw(void)
                 if (run > 1) g_ndsGx.stripFaces += (int)run; /* now: faces that were merged into a far quad */
             }
             GFX_END = 0;
+            if (faces > facesBefore && idx < KEEP_IDX) s_drawnNow[idx] = 1;
         } else {
             const unsigned di = idx - np;
+            const int facesBeforeD = faces;
             const struct SrDeco *d = &s_decos[di];
             int32_t kx = d->kx, ky = d->ky, kz = d->kz;
             int rx = d->rx, ry = d->ry, rz = d->rz;
@@ -1237,9 +1262,15 @@ void ndsWorldDraw(void)
                     GFX_END = 0;
                 }
             }
+            if (faces > facesBeforeD && idx < KEEP_IDX) s_drawnNow[idx] = 1;
         }
     }
     PHASE(4 + pass); /* 4: the track, 5: the decorations */
+    }
+    {   /* what this frame drew is what the next one keeps in front */
+        const unsigned tot = np + nd < KEEP_IDX ? np + nd : KEEP_IDX;
+        memcpy(s_drawnPrev, s_drawnNow, tot);
+        memset(s_drawnNow, 0, tot);
     }
 
     drawObjects(far * OBJ_FAR_PCT / FAR_PERCENT);

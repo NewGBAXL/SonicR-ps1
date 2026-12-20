@@ -42,6 +42,7 @@ static int s_bgDone;
 
 static uint8_t s_map[MAP_H][MAP_W];
 static int s_mapOk;
+static int s_mapTries; /* empty reads of the map since the last course load */
 static uint16_t s_mapClut;
 static uint8_t s_mapU, s_mapV;
 
@@ -99,6 +100,7 @@ static void resetCaches(void)
     s_nSpr = 0;
     s_poolUsed = 0;
     s_mapOk = 0;
+    s_mapTries = 0;
     s_valid = 0;
     palIndex(0x80007FFFu);
     bgPalette();
@@ -219,12 +221,21 @@ void ndsSubCaptureBackground(unsigned tpage, unsigned clut)
 void ndsSubHud(const struct SrHudQuad *q, int n)
 {
     if (!s_graphics) return;
+    /* the bottom screen runs at 15 frames a second (user, 2026-12-19): every other race frame leaves it as it is */
+    static unsigned s_odd;
+    if (s_valid && s_mapShown && (++s_odd & 1)) { s_drawn = 1; return; }
     int mapX0 = 0, mapY0 = 0, haveMap = 0, redraw = !s_valid;
     for (int i = 0; i < n; i++) {
         if (q[i].group != 1 || q[i].w != MAP_W || q[i].h != MAP_H) continue;
         if (!s_mapOk || s_mapClut != q[i].clut || s_mapU != q[i].u || s_mapV != q[i].v) {
             readRect(q[i].tpage, q[i].clut, q[i].u, q[i].v, MAP_W, MAP_H, &s_map[0][0], MAP_W);
-            s_mapOk = 1, s_mapClut = q[i].clut, s_mapU = q[i].u, s_mapV = q[i].v;
+            s_mapClut = q[i].clut, s_mapU = q[i].u, s_mapV = q[i].v;
+            /* a picture read before the course's HUD page reached the shadow is all transparent and would stay that way:
+             * an empty read is tried again on the next frames (up to 600) */
+            unsigned lit = 0;
+            for (int y = 0; y < MAP_H; y++)
+                for (int x = 0; x < MAP_W; x++) lit += s_map[y][x] != 0;
+            s_mapOk = lit >= 64 || ++s_mapTries >= 600;
             redraw = 1;
         }
         mapX0 = q[i].x0, mapY0 = q[i].y0, haveMap = 1;
