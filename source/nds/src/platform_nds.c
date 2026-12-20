@@ -32,6 +32,7 @@
 #include "sonicr_types.h"
 #include <dirent.h>
 extern int g_ndsCull; /* world_nds.c */
+extern unsigned g_ndsShare;
 #include "sonicr_globals.h"
 #include "nds_gx.h"
 extern int g_raceElapsedSec; /* globals_extra.c: seconds since the race timer base */
@@ -137,7 +138,7 @@ void platform_frame(uint32_t frameStartMs)
                 snprintf(l[1], 32, "racers %d faces %d", g_ndsGx.racers, g_ndsGx.racerFaces);
                 snprintf(l[2], 32, "track faces %d merged %d", g_ndsGx.faces, g_ndsGx.stripFaces);
                 snprintf(l[3], 32, "parts %d skip %d far %d%%", g_ndsGx.parts, g_ndsGx.skipped, g_ndsGx.farPct);
-                snprintf(l[4], 32, "ram pol%d vtx%d", g_ndsGx.polyRam, g_ndsGx.vtxRam);
+                snprintf(l[4], 32, "ram pol%d vtx%d kept%d%%", g_ndsGx.polyRam, g_ndsGx.vtxRam, (int)(g_ndsShare * 100 / 256));
                 snprintf(l[5], 32, "tex %dK/512 fail%d", g_ndsGx.texKb, g_ndsGx.texFail);
                 snprintf(l[6], 32, "skip v%d p%d t%d cull %s", g_ndsGx.skipV, g_ndsGx.skipP, g_ndsGx.skipT, g_ndsCull == 0 ? "off" : g_ndsCull == 1 ? "back" : "front");
             } else if (page == 4) { /* every texture page: owner, bits, KiB, h = halved */

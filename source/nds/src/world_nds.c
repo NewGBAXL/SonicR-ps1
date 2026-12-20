@@ -318,9 +318,10 @@ static unsigned lightMax(const struct SrRacerModel *m)
     return mx;
 }
 
-static inline uint32_t gxLight(uint32_t c, unsigned mx)
+/* inv = 31 * 65536 / max, taken once a racer: the library has no divide instruction, three divisions a vertex were most of a racer face's time */
+static inline uint32_t gxLight(uint32_t c, unsigned inv)
 {
-    uint32_t r = (c & 31) * 31 / mx, g = ((c >> 5) & 31) * 31 / mx, b = ((c >> 10) & 31) * 31 / mx;
+    uint32_t r = ((c & 31) * inv) >> 16, g = (((c >> 5) & 31) * inv) >> 16, b = (((c >> 10) & 31) * inv) >> 16;
     if (r > 31) r = 31;
     if (g > 31) g = 31;
     if (b > 31) b = 31;
@@ -341,7 +342,7 @@ static void drawRacers(int32_t far, int *verts)
         struct NdsRacerDbg *dbg = &g_ndsRacerDbg[r];
         const struct SrRacerDraw *rd = &s_racers[r];
         const struct SrRacerModel *m = rd->model;
-        const unsigned lmx = lightMax(m);
+        const unsigned lmx = ((31u << 16) + lightMax(m) - 1) / lightMax(m); /* one division a racer */
         dbg->chr = m->info->chr + 1, dbg->nlimbs = (uint8_t)rd->nlimbs, dbg->lodCut = rd->lodCut;
         for (unsigned l = 0; l < rd->nlimbs; l++) {
             const struct SrCharLimb *L = &m->limbs[l];
@@ -493,8 +494,22 @@ static inline int sphereVisible(const int16_t m[9], int32_t cx, int32_t cy, int3
  * second triangle may still face the eye). Those draw both sides here, every other face goes out with the geometry
  * engine's cull. Which winding the engine takes for front is not known without a console, so the mode can be cycled in a
  * race with L + R held and SELECT: 0 off, 1 cull back, 2 cull front (g_ndsCull, shown on statistics page 1). */
-int g_ndsCull = 1;
+int g_ndsCull = 2; /* user, 2026-12-19: "front" is the one that looks right */
 static uint32_t s_curCull;
+/* The faces the engine culls take no room in its polygon / vertex memory, so the budget counts them by the share that the last
+ * frame's real memory showed they keep (Q8: 256 = all of them, as before the culling). savP / savV: what this frame's culled-
+ * eligible faces were counted too much, in Q8 (the loops compare faces - (savP >> 8)). */
+unsigned g_ndsShare = 256; /* s_shareP for statistics page 1 */
+static unsigned s_shareP = 256, s_shareV = 256, s_savP, s_savV;
+static int s_elF, s_elV, s_extraF, s_extraV; /* this frame: eligible faces and their vertices; polygons drawn after the track (billboards) */
+static int s_lastTotF, s_lastTotV, s_lastElF, s_lastElV; /* the last frame's counts */
+#define FACES_NOW(faces) ((faces) - (int)(s_savP >> 8))
+#define VERTS_NOW(verts) ((verts) - (int)(s_savV >> 8))
+static inline void noteEligible(int nv)
+{
+    s_elF++, s_elV += nv;
+    s_savP += 256 - s_shareP, s_savV += (256 - s_shareV) * (unsigned)nv;
+}
 static inline uint32_t cullBits(unsigned faceFlags)
 {
     if ((faceFlags & 3) || g_ndsCull == 0) return POLY_CULL_NONE;
@@ -664,6 +679,7 @@ static void drawObjects(int32_t far)
     struct SrObjStats st;
     const int nb = sr_objectsFrame(bills, 384, far, &st) /* only what is fairly near the player */;
     if (nb <= 0) return;
+    s_extraF += nb, s_extraV += 4 * nb;
     {
         const int32_t f = (far + far / 2) >> VIEW_SHIFT, n = NEAR_PLANE >> VIEW_SHIFT;
         s_projA = (int32_t)((((int64_t)(f + n)) << 12) / (f - n));
@@ -1041,6 +1057,23 @@ void ndsWorldDraw(void)
         }
     }
     g_ndsGx.polyBudget = s_polyBudget;
+    {   /* the share of the culled-eligible faces that took room last frame: polygons / vertices in memory less those that cannot
+         * be culled (the racers, the ground, the billboards, the non-eligible faces), over the eligible ones; smoothed */
+        if (s_lastElF > 100) {
+            int nelP = s_lastTotF - s_lastElF, nelV = s_lastTotV - s_lastElV;
+            if (nelP < 0) nelP = 0;
+            if (nelV < 0) nelV = 0;
+            int p = (int)(((int64_t)(g_ndsGx.polyRam - nelP) * 256) / s_lastElF);
+            int v = (int)(((int64_t)(g_ndsGx.vtxRam - nelV) * 256) / s_lastElV);
+            if (p < 64) p = 64;
+            if (p > 256) p = 256;
+            if (v < 64) v = 64;
+            if (v > 256) v = 256;
+            s_shareP = (s_shareP * 3 + (unsigned)p) / 4, s_shareV = (s_shareV * 3 + (unsigned)v) / 4;
+        } else s_shareP = s_shareV = 256;
+        g_ndsShare = s_shareP;
+        s_savP = s_savV = 0, s_elF = s_elV = 0, s_extraF = s_extraV = 0;
+    }
     /* the distance of the first working builds (user, 2026-12-17): it shrinks while the geometry engine's room is full
      * and grows back when there is room; the polygon budget is fixed at 2000 */
     int hit = g_ndsGx.polyRam > POLY_BUDGET || g_ndsGx.vtxRam > VERTEX_BUDGET - 200;
@@ -1166,8 +1199,8 @@ void ndsWorldDraw(void)
             const int facesBefore = faces;
             for (unsigned k = 0; k < p->fcount;) {
                 FIFO_SAMPLE();
-                if (verts + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); skipV += (int)(p->fcount - k); break; }
-                if (faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); skipP += (int)(p->fcount - k); break; }
+                if (VERTS_NOW(verts) + 4 > VERTEX_BUDGET) { skipped += (int)(p->fcount - k); skipV += (int)(p->fcount - k); break; }
+                if (FACES_NOW(faces) + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped += (int)(p->fcount - k); skipP += (int)(p->fcount - k); break; }
                 const unsigned ti = f[k].tref;
                 unsigned run = 1;
                 while (run < lodStep && k + run < p->fcount && f[k + run].tref == ti && ((f[k + run].flags ^ f[k].flags) & 0x83) == 0) run++;
@@ -1201,6 +1234,7 @@ void ndsWorldDraw(void)
                 {
                     const uint32_t cb = cullBits(fk->flags);
                     if (cb != s_curCull) s_curCull = cb, GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
+                    if (cb != POLY_CULL_NONE) noteEligible(4);
                 }
                 GFX_BEGIN = 1;
                 vtx(q0, c0, u[0], w[0]);
@@ -1251,8 +1285,8 @@ void ndsWorldDraw(void)
                         FIFO_SAMPLE();
                         if (((f->flags & 0x80) != 0) != (quad != 0)) continue;
                         /* no separate cap for the decorations any more (user, 2026-12-18): they come last, after the ground, the racers and the track */
-                        if (verts + 4 > VERTEX_BUDGET) { skipped++; skipV++; continue; }
-                        if (faces + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped++; skipP++; continue; }
+                        if (VERTS_NOW(verts) + 4 > VERTEX_BUDGET) { skipped++; skipV++; continue; }
+                        if (FACES_NOW(faces) + g_ndsGx.racerFaces >= POLY_BUDGET) { skipped++; skipP++; continue; }
                         unsigned ti = f->tref;
                         if (ti >= slotCount || !slot[ti].tex) { skipped++; skipT++; continue; }
                         const unsigned hi = f->hi;
@@ -1274,6 +1308,7 @@ void ndsWorldDraw(void)
                                 GFX_POLY_FORMAT = POLY_ALPHA(31) | cb | POLY_ID(1);
                                 GFX_BEGIN = quad ? 1 : 0;
                             }
+                            if (cb != POLY_CULL_NONE) noteEligible(quad ? 4 : 3);
                         }
                         int u[4], w[4];
                         texCorners(&s_tref[ti], quad ? 4 : 3, u, w);
@@ -1300,6 +1335,8 @@ void ndsWorldDraw(void)
     }
 
     drawObjects(far * OBJ_FAR_PCT / FAR_PERCENT);
+    s_lastElF = s_elF, s_lastElV = s_elV;
+    s_lastTotF = faces + g_ndsGx.racerFaces + s_extraF, s_lastTotV = verts + s_extraV; /* verts already holds the racers' */
     PHASE(6);
     drawHud();
     PHASE(7);
